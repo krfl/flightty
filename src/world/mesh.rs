@@ -8,6 +8,23 @@ pub struct Vertex {
     pub color: Color,
 }
 
+/// Per-triangle render data precomputed once at scene-load time.
+///
+/// The scene is fully static (mesh transforms and the light direction never
+/// change), so the flat-shaded color, world-space face normal, and world-space
+/// centroid are frame-invariant. Baking them once removes the transforms,
+/// cross product, normalize, and dot product from the per-frame rasterizer
+/// hot loop.
+#[derive(Clone, Copy)]
+pub struct TriRender {
+    /// Flat-shaded color (base color already multiplied by the light term).
+    pub color: Color,
+    /// World-space face normal (outward for closed meshes), for backface culling.
+    pub normal: Vector3<f32>,
+    /// World-space centroid, for the backface view-direction test.
+    pub centroid: Point3<f32>,
+}
+
 /// Axis-aligned bounding box.
 #[derive(Clone, Copy)]
 pub struct Aabb {
@@ -60,6 +77,13 @@ pub struct Mesh {
     pub bounds: (Point3<f32>, f32),
     /// Whether this mesh should be used for collision detection
     pub collidable: bool,
+    /// Whether back-facing triangles can be culled. Safe only for closed meshes
+    /// with consistent outward-facing winding (cubes, walls, gates, pillars);
+    /// left off for open surfaces like the ground and ramps.
+    pub cull_backfaces: bool,
+    /// Per-triangle render data, baked once (see `rasterizer::bake_mesh`).
+    /// Parallel to `indices`; empty until baked.
+    pub tris: Vec<TriRender>,
 }
 
 impl Mesh {
@@ -71,6 +95,8 @@ impl Mesh {
             transform: Isometry3::identity(),
             bounds,
             collidable: true,
+            cull_backfaces: false,
+            tris: Vec::new(),
         }
     }
 
@@ -81,6 +107,12 @@ impl Mesh {
 
     pub fn no_collision(mut self) -> Self {
         self.collidable = false;
+        self
+    }
+
+    /// Mark this mesh as a closed solid whose back faces may be culled.
+    pub fn with_backface_culling(mut self) -> Self {
+        self.cull_backfaces = true;
         self
     }
 

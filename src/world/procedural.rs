@@ -2,7 +2,7 @@ use nalgebra::{Point3, UnitQuaternion, Vector3};
 use rand::Rng;
 
 use crate::render::framebuffer::Color;
-use crate::world::mesh::{Aabb, Mesh};
+use crate::world::mesh::Mesh;
 use crate::world::primitives;
 use crate::world::scene::Scene;
 
@@ -73,7 +73,7 @@ pub fn random_course() -> Scene {
     let pal = random_palette(&mut rng);
 
     // Ground plane
-    meshes.push(primitives::ground_plane(200.0, 50));
+    meshes.extend(primitives::ground_plane(200.0, 50, 8));
 
     // Central landmark, always present to help with orientation
     generate_landmark(&mut rng, &pal, &mut meshes, &mut placed);
@@ -118,12 +118,6 @@ pub fn random_course() -> Scene {
         meshes.push(primitives::pillar(Point3::new(x, 0.0, -15.0), 0.4, h, pal.pick(&mut rng)));
     }
 
-    let colliders: Vec<Aabb> = meshes
-        .iter()
-        .filter(|m| m.collidable)
-        .map(|m| m.world_aabb())
-        .collect();
-
     // Spawn facing the first gate
     let spawn_rot = if let Some((gx, gz)) = first_gate {
         let dir = Vector3::new(gx, 0.0, gz).normalize();
@@ -132,12 +126,7 @@ pub fn random_course() -> Scene {
         UnitQuaternion::identity()
     };
 
-    Scene {
-        meshes,
-        colliders,
-        spawn_position: Point3::new(0.0, 0.05, 0.0),
-        spawn_orientation: spawn_rot,
-    }
+    Scene::finalize(meshes, Point3::new(0.0, 0.05, 0.0), spawn_rot)
 }
 
 // ─── Central landmark ───

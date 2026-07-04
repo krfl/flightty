@@ -181,7 +181,7 @@ fn handle_flying_input(app: &mut App, frame_time: f32, _accumulator: &mut f32) {
         }
         app.render_mode = app.render_mode.toggle(app.kitty_supported);
         if app.render_mode == RenderMode::Kitty {
-            terminal::reset_kitty_frame_counter();
+            app.kitty.reset();
         }
         app.needs_clear = true;
     }
@@ -231,12 +231,24 @@ fn run_flying_frame(app: &mut App, accumulator: &mut f32) {
     let proj = camera::projection_matrix(120.0, aspect);
     let view_proj = proj * view;
 
+    // Frustum planes and camera position are constant across the scene, so
+    // compute them once here rather than per mesh / per triangle.
+    let planes = rasterizer::frustum_planes(&view_proj);
+    let cam_pos = app.drone.position;
+
     let zenith = Color::new(15, 20, 60);
     let horizon = crate::render::rasterizer::FOG_COLOR;
     app.framebuffer.clear_gradient(zenith, horizon);
 
     for mesh in &app.scene.meshes {
-        rasterizer::rasterize_mesh(&mut app.framebuffer, mesh, &view_proj);
+        rasterizer::rasterize_mesh(
+            &mut app.framebuffer,
+            mesh,
+            &view_proj,
+            &cam_pos,
+            &planes,
+            &mut app.raster_verts,
+        );
     }
 
     // Pixel HUD
@@ -315,6 +327,7 @@ fn render_frame(
     // Clear screen on mode/state transitions to remove previous render artifacts
     if app.needs_clear {
         let _ = terminal::cleanup_kitty();
+        app.kitty.reset();
         // Clear terminal screen and reset ratatui state
         write!(std::io::stdout(), "\x1b[2J\x1b[H")?;
         std::io::stdout().flush()?;
@@ -324,7 +337,11 @@ fn render_frame(
 
     match app.render_mode {
         RenderMode::Kitty => {
-            terminal::render_kitty_frame(&app.framebuffer, size.width, size.height)?;
+            // Menus/axis screens can be static, so allow the unchanged-frame
+            // skip there; the flight view changes every frame.
+            let allow_skip = !matches!(app.state, AppState::Flying);
+            app.kitty
+                .render_frame(&app.framebuffer, size.width, size.height, allow_skip)?;
         }
         RenderMode::HalfBlock => {
             terminal.draw(|frame| {

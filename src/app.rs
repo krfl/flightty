@@ -3,7 +3,7 @@ use crate::input::controls::InputState;
 use crate::input::gamepad::GamepadInput;
 use crate::physics::drone::{DroneConfig, DroneState};
 use crate::render::framebuffer::Framebuffer;
-use crate::render::terminal::RenderMode;
+use crate::render::terminal::{KittyEncoder, RenderMode};
 use crate::world::scene::Scene;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -36,6 +36,9 @@ pub struct App {
     pub input: InputState,
     pub gamepad: Option<GamepadInput>,
     pub render_mode: RenderMode,
+    pub kitty: KittyEncoder,
+    /// Reusable per-mesh clip-space vertex scratch for the rasterizer.
+    pub raster_verts: Vec<nalgebra::Vector4<f32>>,
     pub flight_time: f32,
     pub running: bool,
     pub state: AppState,
@@ -65,6 +68,8 @@ impl App {
             input: InputState::new(),
             gamepad,
             render_mode: if kitty_supported { RenderMode::Kitty } else { RenderMode::HalfBlock },
+            kitty: KittyEncoder::new(),
+            raster_verts: Vec::new(),
             flight_time: 0.0,
             running: true,
             state: AppState::Menu,

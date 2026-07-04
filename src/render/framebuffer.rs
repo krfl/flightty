@@ -1,5 +1,10 @@
 /// RGB color.
+///
+/// `repr(C)` guarantees the three bytes are laid out in field order with no
+/// padding, so a `&[Color]` can be soundly reinterpreted as a tightly packed
+/// RGB byte slice (see `KittyEncoder::render_frame`).
 #[derive(Clone, Copy, Debug)]
+#[repr(C)]
 pub struct Color {
     pub r: u8,
     pub g: u8,

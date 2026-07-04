@@ -12,12 +12,38 @@ pub struct Scene {
     pub spawn_orientation: UnitQuaternion<f32>,
 }
 
+impl Scene {
+    /// Bake per-triangle render data and precompute collision AABBs, then
+    /// assemble the scene. Both course builders funnel through here so meshes
+    /// are always render-ready.
+    pub fn finalize(
+        mut meshes: Vec<Mesh>,
+        spawn_position: Point3<f32>,
+        spawn_orientation: UnitQuaternion<f32>,
+    ) -> Scene {
+        for mesh in &mut meshes {
+            crate::render::rasterizer::bake_mesh(mesh);
+        }
+        let colliders: Vec<Aabb> = meshes
+            .iter()
+            .filter(|m| m.collidable)
+            .map(|m| m.world_aabb())
+            .collect();
+        Scene {
+            meshes,
+            colliders,
+            spawn_position,
+            spawn_orientation,
+        }
+    }
+}
+
 /// Freestyle FPV playground with structures to rip, gap, dive, and power loop.
 pub fn test_course() -> Scene {
     let mut meshes = Vec::new();
 
     // Ground
-    meshes.push(primitives::ground_plane(200.0, 50));
+    meshes.extend(primitives::ground_plane(200.0, 50, 8));
 
     // Colors
     let orange = Color::new(255, 100, 30);
@@ -108,17 +134,9 @@ pub fn test_course() -> Scene {
     // Low-altitude speed gate right off the start
     meshes.extend(primitives::gate(Point3::new(0.0, 0.0, -4.0), 0.0, 4.0, 1.5, yellow));
 
-    // Precompute collision AABBs
-    let colliders: Vec<Aabb> = meshes
-        .iter()
-        .filter(|m| m.collidable)
-        .map(|m| m.world_aabb())
-        .collect();
-
-    Scene {
+    Scene::finalize(
         meshes,
-        colliders,
-        spawn_position: Point3::new(0.0, 0.05, 0.0),
-        spawn_orientation: UnitQuaternion::identity(),
-    }
+        Point3::new(0.0, 0.05, 0.0),
+        UnitQuaternion::identity(),
+    )
 }

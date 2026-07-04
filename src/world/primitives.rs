@@ -3,36 +3,58 @@ use nalgebra::{Isometry3, Point3, Translation3, UnitQuaternion, Vector3};
 use crate::render::framebuffer::Color;
 use crate::world::mesh::{Mesh, Vertex};
 
-/// Generate a checkerboard ground plane centered at origin.
-pub fn ground_plane(size: f32, divisions: u32) -> Mesh {
+/// Generate a checkerboard ground plane centered at origin, split into a grid
+/// of `tiles_per_side` x `tiles_per_side` separate meshes. Splitting gives each
+/// tile a tight bounding sphere so the frustum cull can discard the (usually
+/// majority) of the ground that is off-screen, instead of processing all of a
+/// single 200 m mesh's triangles every frame.
+pub fn ground_plane(size: f32, divisions: u32, tiles_per_side: u32) -> Vec<Mesh> {
     let color_a = Color::new(60, 120, 60);  // dark green
     let color_b = Color::new(40, 80, 40);   // darker green
     let step = size / divisions as f32;
     let half = size / 2.0;
+    let tiles_per_side = tiles_per_side.max(1);
 
-    let mut vertices = Vec::new();
-    let mut indices = Vec::new();
+    let mut tiles = Vec::with_capacity((tiles_per_side * tiles_per_side) as usize);
 
-    for iz in 0..divisions {
-        for ix in 0..divisions {
-            let x = -half + ix as f32 * step;
-            let z = -half + iz as f32 * step;
-            let color = if (ix + iz) % 2 == 0 { color_a } else { color_b };
+    for tz in 0..tiles_per_side {
+        // Integer cell ranges cover every division exactly, even when
+        // `divisions` is not a multiple of `tiles_per_side`.
+        let iz0 = tz * divisions / tiles_per_side;
+        let iz1 = (tz + 1) * divisions / tiles_per_side;
+        for tx in 0..tiles_per_side {
+            let ix0 = tx * divisions / tiles_per_side;
+            let ix1 = (tx + 1) * divisions / tiles_per_side;
 
-            let base = vertices.len() as u32;
-            vertices.push(Vertex { position: Point3::new(x, 0.0, z), color });
-            vertices.push(Vertex { position: Point3::new(x + step, 0.0, z), color });
-            vertices.push(Vertex { position: Point3::new(x + step, 0.0, z + step), color });
-            vertices.push(Vertex { position: Point3::new(x, 0.0, z + step), color });
+            let mut vertices = Vec::new();
+            let mut indices = Vec::new();
 
-            // Two triangles per quad (CCW winding when viewed from above, but we'll
-            // handle face culling direction in the rasterizer)
-            indices.push([base, base + 2, base + 1]);
-            indices.push([base, base + 3, base + 2]);
+            for iz in iz0..iz1 {
+                for ix in ix0..ix1 {
+                    let x = -half + ix as f32 * step;
+                    let z = -half + iz as f32 * step;
+                    let color = if (ix + iz) % 2 == 0 { color_a } else { color_b };
+
+                    let base = vertices.len() as u32;
+                    vertices.push(Vertex { position: Point3::new(x, 0.0, z), color });
+                    vertices.push(Vertex { position: Point3::new(x + step, 0.0, z), color });
+                    vertices.push(Vertex { position: Point3::new(x + step, 0.0, z + step), color });
+                    vertices.push(Vertex { position: Point3::new(x, 0.0, z + step), color });
+
+                    // Two triangles per quad. The ground is viewed only from
+                    // above, so it is left double-sided (no backface culling).
+                    indices.push([base, base + 2, base + 1]);
+                    indices.push([base, base + 3, base + 2]);
+                }
+            }
+
+            if !indices.is_empty() {
+                tiles.push(Mesh::new(vertices, indices).no_collision());
+            }
         }
     }
 
-    Mesh::new(vertices, indices).no_collision()
+    tiles
 }
 
 /// Generate a colored cube.
@@ -77,7 +99,9 @@ pub fn cube(center: Point3<f32>, size: f32, color: Color) -> Mesh {
         UnitQuaternion::identity(),
     );
 
-    Mesh::new(vertices, indices).with_transform(transform)
+    Mesh::new(vertices, indices)
+        .with_transform(transform)
+        .with_backface_culling()
 }
 
 /// Generate a racing gate as 3 separate meshes (left post, right post, top beam).
@@ -129,7 +153,7 @@ fn make_box(cx: f32, cy: f32, cz: f32, sx: f32, sy: f32, sz: f32, color: Color) 
         [4,5,6],[4,6,7], [1,0,3],[1,3,2], [5,1,2],[5,2,6],
         [0,4,7],[0,7,3], [7,6,2],[7,2,3], [0,1,5],[0,5,4],
     ];
-    Mesh::new(vertices, indices)
+    Mesh::new(vertices, indices).with_backface_culling()
 }
 
 /// Generate a tall pillar (for power loops and dives).
@@ -167,6 +191,8 @@ pub fn pillar(position: Point3<f32>, radius: f32, height: f32, color: Color) -> 
         Translation3::from(position.coords),
         UnitQuaternion::identity(),
     );
+    // Pillar triangles are wound inward (the opposite convention from the box
+    // primitives), so backface culling is intentionally left off here.
     Mesh::new(vertices, indices).with_transform(transform)
 }
 
@@ -189,7 +215,9 @@ pub fn wall(position: Point3<f32>, rotation_y_deg: f32, width: f32, height: f32,
         Translation3::from(position.coords),
         UnitQuaternion::from_axis_angle(&Vector3::y_axis(), rotation_y_deg.to_radians()),
     );
-    Mesh::new(vertices, indices).with_transform(transform)
+    Mesh::new(vertices, indices)
+        .with_transform(transform)
+        .with_backface_culling()
 }
 
 /// Generate a ramp for proximity flying (no collision, since AABB can't represent slopes).
