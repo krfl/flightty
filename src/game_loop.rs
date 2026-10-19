@@ -20,12 +20,19 @@ use crate::ui::menu;
 const PHYSICS_HZ: f32 = 240.0;
 const PHYSICS_DT: f32 = 1.0 / PHYSICS_HZ;
 const MAX_FRAME_TIME: f32 = 0.1;
-const TARGET_FPS: u64 = 24;
+/// Rendering a frame costs one or two milliseconds of CPU, so the cap is set
+/// by what the terminal can display, not by the rasterizer. Input is sampled
+/// once per frame, so this is also the stick-to-physics latency.
+const TARGET_FPS: u64 = 60;
+/// `thread::sleep` overshoots by a millisecond or two on macOS, which is a
+/// noticeable share of a 16 ms frame. Sleep until this close to the deadline
+/// and spin the rest.
+const SPIN_MARGIN: Duration = Duration::from_micros(1500);
 
 pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> std::io::Result<()> {
     let mut accumulator = 0.0f32;
     let mut last_time = Instant::now();
-    let frame_duration = Duration::from_millis(1000 / TARGET_FPS);
+    let frame_duration = Duration::from_secs_f64(1.0 / TARGET_FPS as f64);
 
     // Spawn dedicated input thread
     let input_shared = app.input.shared.clone();
@@ -86,7 +93,14 @@ pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
         // Render current state
         match app.state {
             AppState::Menu => {
-                menu::render_menu(&mut app.framebuffer, app.menu_selection, MENU_OPTIONS, app.muted);
+                let drone_label = app.drone_label();
+                menu::render_menu(
+                    &mut app.framebuffer,
+                    app.menu_selection,
+                    MENU_OPTIONS,
+                    app.muted,
+                    drone_label,
+                );
                 render_frame(terminal, app, size)?;
             }
             AppState::Flying => {
@@ -104,10 +118,15 @@ pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
             }
         }
 
-        // Frame rate limiting
-        let elapsed = now.elapsed();
-        if elapsed < frame_duration {
-            std::thread::sleep(frame_duration - elapsed);
+        // Frame pacing. If the frame overran there is nothing to wait for.
+        let deadline = now + frame_duration;
+        let wake = deadline - SPIN_MARGIN;
+        let t = Instant::now();
+        if t < wake {
+            std::thread::sleep(wake - t);
+        }
+        while Instant::now() < deadline {
+            std::hint::spin_loop();
         }
     }
 
@@ -130,6 +149,10 @@ fn handle_menu_input(app: &mut App) {
     }
 
 
+    if app.input.was_pressed(KeyCode::Char('n')) {
+        app.next_drone();
+    }
+
     let selected = app.input.was_pressed(KeyCode::Enter);
 
     if selected {
@@ -139,6 +162,9 @@ fn handle_menu_input(app: &mut App) {
                 app.reset();
                 app.state = AppState::Flying;
                 app.needs_clear = true;
+            }
+            MenuOption::Drone => {
+                app.next_drone();
             }
             MenuOption::AxisMapping => {
                 app.axis_map_selection = 0;
@@ -171,6 +197,12 @@ fn handle_flying_input(app: &mut App, frame_time: f32, _accumulator: &mut f32) {
 
     // Reset
     if app.input.was_pressed(KeyCode::Char('r')) {
+        app.reset();
+    }
+
+    // Swap drone and respawn
+    if app.input.was_pressed(KeyCode::Char('n')) {
+        app.next_drone();
         app.reset();
     }
 
@@ -228,7 +260,7 @@ fn run_flying_frame(app: &mut App, accumulator: &mut f32) {
     // Rasterize scene
     let view = camera::fpv_view_matrix(&app.drone, &app.config);
     let aspect = app.framebuffer.width as f32 / app.framebuffer.height as f32;
-    let proj = camera::projection_matrix(120.0, aspect);
+    let proj = camera::projection_matrix(app.config.camera_hfov_deg, aspect);
     let view_proj = proj * view;
 
     // Frustum planes and camera position are constant across the scene, so
@@ -240,10 +272,18 @@ fn run_flying_frame(app: &mut App, accumulator: &mut f32) {
     let horizon = crate::render::rasterizer::FOG_COLOR;
     app.framebuffer.clear_gradient(zenith, horizon);
 
-    for mesh in &app.scene.meshes {
+    // Near meshes first so the ground and far objects behind them mostly fail
+    // the depth test instead of being shaded and then overwritten.
+    rasterizer::visible_meshes_front_to_back(
+        &app.scene.meshes,
+        &cam_pos,
+        &planes,
+        &mut app.draw_order,
+    );
+    for &(_, i) in &app.draw_order {
         rasterizer::rasterize_mesh(
             &mut app.framebuffer,
-            mesh,
+            &app.scene.meshes[i],
             &view_proj,
             &cam_pos,
             &planes,
@@ -252,6 +292,7 @@ fn run_flying_frame(app: &mut App, accumulator: &mut f32) {
     }
 
     // Pixel HUD
+    let drone_label = app.drone_label();
     render_pixel_hud(
         &mut app.framebuffer,
         &app.input.sticks,
@@ -262,6 +303,7 @@ fn run_flying_frame(app: &mut App, accumulator: &mut f32) {
             .filter(|gp| gp.connected)
             .map(|gp| gp.name.as_str()),
         app.render_mode,
+        drone_label,
     );
 }
 
@@ -365,6 +407,7 @@ fn render_pixel_hud(
     flight_time: f32,
     gamepad_name: Option<&str>,
     render_mode: RenderMode,
+    drone_label: &str,
 ) {
     let w = fb.width as i32;
     let h = fb.height as i32;
@@ -391,6 +434,10 @@ fn render_pixel_hud(
     let timer = format!("{:02}:{:02}", secs / 60, secs % 60);
     let tx = w / 2 - (timer.len() as i32 * char_w) / 2;
     font::draw_string(fb, &timer, tx, pad, white, bg, scale);
+
+    // Drone name under the timer
+    let dx = w / 2 - (drone_label.len() as i32 * char_w) / 2;
+    font::draw_string(fb, drone_label, dx, pad + 8 * scale as i32 + 2, gray, bg, scale);
 
     // Render mode (top right)
     let mode_label = match render_mode {

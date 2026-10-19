@@ -32,7 +32,7 @@ impl Default for AxisMapping {
     }
 }
 
-fn config_path() -> PathBuf {
+pub fn config_path() -> PathBuf {
     let mut path = dirs_home().unwrap_or_else(|| PathBuf::from("."));
     path.push(".config");
     path.push("flightty");

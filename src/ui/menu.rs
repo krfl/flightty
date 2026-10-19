@@ -3,7 +3,13 @@ use crate::render::font;
 use crate::render::framebuffer::{Color, Framebuffer};
 
 /// Render the main menu into the framebuffer using the bitmap font.
-pub fn render_menu(fb: &mut Framebuffer, selection: usize, options: &[MenuOption], muted: bool) {
+pub fn render_menu(
+    fb: &mut Framebuffer,
+    selection: usize,
+    options: &[MenuOption],
+    muted: bool,
+    drone_label: &str,
+) {
     fb.color.fill(Color::new(10, 10, 25));
 
     let w = fb.width as i32;
@@ -12,10 +18,10 @@ pub fn render_menu(fb: &mut Framebuffer, selection: usize, options: &[MenuOption
         return;
     }
 
-    // Scale to fit: widest content must fit in framebuffer width
-    // "  RANDOM COURSE" = 15 chars is the widest menu item
-    // Title "FLIGHTTY" = 8 chars at title_scale = scale+1
-    let max_chars = 17; // widest line including prefix
+    // Scale to fit: widest content must fit in framebuffer width.
+    // "> DRONE: S30 PRO 3IN" is the widest line at 20 chars.
+    let max_chars = 20;
+    let drone_line = format!("DRONE: {}", drone_label);
     let scale: u32 = ((w as u32 * 36 / 100) / (max_chars * 8)).clamp(1, 3);
     let title_scale = scale;
     let char_w = 8 * scale as i32;
@@ -43,6 +49,7 @@ pub fn render_menu(fb: &mut Framebuffer, selection: usize, options: &[MenuOption
         let label = match option {
             MenuOption::ToggleMusic => if muted { "MUSIC: OFF" } else { "MUSIC: ON" },
             MenuOption::Play => "PLAY",
+            MenuOption::Drone => drone_line.as_str(),
             MenuOption::AxisMapping => "AXIS MAPPING",
             MenuOption::Quit => "QUIT",
         };
@@ -63,7 +70,7 @@ pub fn render_menu(fb: &mut Framebuffer, selection: usize, options: &[MenuOption
 
     // Controls hint at bottom
     let hint_scale = scale.max(2) - 1;
-    let hint = "I/K NAVIGATE  ENTER SELECT";
+    let hint = "I/K NAVIGATE  ENTER SELECT  N DRONE";
     let hint_px = hint.len() as i32 * 8 * hint_scale as i32;
     font::draw_string(
         fb,

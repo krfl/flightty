@@ -8,20 +8,21 @@ A physics-based FPV drone simulator that runs in the terminal. Written in Rust.
 
 ## Features
 
-- **Physics simulation**: quaternion-based orientation, Betaflight-style rate curves, quadratic air drag
+- **Physics simulation**: quaternion-based orientation, Betaflight rates you can copy from the configurator, throttle-squared thrust with motor spool-up, body-frame drag that is higher through the prop disc than edge-on, per-axis rate response
+- **Drone profiles**: a 3 inch (RATE S30 Pro, O4 Wide) and a 5 inch (ItsFPV ERA 5, O4 Pro) with their own weight, thrust, drag, camera tilt and field of view. Swap with `N`, the choice is remembered
 - **Two render modes**: HalfBlock (unicode characters, works everywhere) and Kitty Graphics Protocol (real pixels, double-buffered)
 - **Auto-detection**: automatically selects Kitty graphics when running in a supported terminal (Kitty, WezTerm, Ghostty)
 - **Radio controller support**: plug in a RadioMaster TX16S/TX15 or any USB gamepad (PS5, Xbox) via `gilrs`
 - **Per-controller axis profiles**: axis mappings saved per controller name, auto-loaded on connect
 - **Keyboard controls**: smoothed analog-style input from binary keys
 - **Procedural courses**: randomly generated each time you play, with gates, pillars, walls, ramps, and obstacle clusters
-- **Collision detection**: AABB-based obstacle collision with bounce/crash (gates are fly-through)
+- **Collision detection**: AABB-based obstacle collision, slow contact bounces and tumbles, fast contact crashes (gates are fly-through)
 - **Bitmap HUD**: throttle, altitude, speed, flight timer, and render mode rendered as pixels into the framebuffer
 - **Sky gradient and fog**: horizon-to-zenith sky gradient with distance-based fog
 - **Music**: embedded MP3 soundtrack with mute toggle
 - **Near-plane clipping**: Sutherland-Hodgman triangle clipping for close-up rendering
 - **Frustum culling**: bounding sphere culling skips off-screen meshes
-- **Menu system**: play, music toggle, axis mapping, and quit
+- **Menu system**: play, drone, music toggle, axis mapping and quit
 
 ## Controls
 
@@ -34,6 +35,7 @@ A physics-based FPV drone simulator that runs in the terminal. Written in Rust.
 | `I` / `K` | Pitch forward / back |
 | `J` / `L` | Roll left / right |
 | `R` | Reset after crash |
+| `N` | Next drone (also in the menu) |
 | `Tab` | Toggle render mode |
 | `Esc` | Back to menu |
 

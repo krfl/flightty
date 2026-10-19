@@ -90,7 +90,7 @@ fn normalize_plane(p: Vector4<f32>) -> Vector4<f32> {
 }
 
 /// Test if a mesh's bounding sphere is visible against precomputed frustum planes.
-fn is_mesh_visible(mesh: &Mesh, planes: &[Vector4<f32>; 6]) -> bool {
+pub fn is_mesh_visible(mesh: &Mesh, planes: &[Vector4<f32>; 6]) -> bool {
     let center = mesh.world_bounds_center();
     let radius = mesh.bounds_radius();
 
@@ -136,26 +136,31 @@ fn clip_near_plane(
         3 => emit(verts), // all inside
         0 => {}           // all outside
         _ => {
-            // Sutherland-Hodgman: collect vertices after clipping
-            let mut out: Vec<ClipVertex> = Vec::with_capacity(4);
+            // Sutherland-Hodgman against one plane turns a triangle into at
+            // most a quad, so a fixed array avoids a heap allocation per
+            // clipped triangle.
+            let mut out = [verts[0]; 4];
+            let mut n = 0;
             for i in 0..3 {
                 let j = (i + 1) % 3;
                 let vi = &verts[i];
                 let vj = &verts[j];
 
                 if inside[i] {
-                    out.push(*vi);
+                    out[n] = *vi;
+                    n += 1;
                 }
 
                 // Edge crosses near plane?
                 if inside[i] != inside[j] {
                     let t = (NEAR_W - vi.clip.w) / (vj.clip.w - vi.clip.w);
-                    out.push(ClipVertex::lerp(vi, vj, t));
+                    out[n] = ClipVertex::lerp(vi, vj, t);
+                    n += 1;
                 }
             }
 
             // Triangulate the clipped polygon (fan from first vertex)
-            for k in 1..out.len() - 1 {
+            for k in 1..n - 1 {
                 emit([out[0], out[k], out[k + 1]]);
             }
         }
@@ -170,6 +175,26 @@ fn to_screen(v: &ClipVertex, sw: f32, sh: f32) -> (f32, f32, f32) {
     let sy = (1.0 - (v.clip.y * inv_w * 0.5 + 0.5)) * sh;
     let sz = v.clip.z * inv_w;
     (sx, sy, sz)
+}
+
+/// Sort visible meshes front to back so near geometry lands first and most of
+/// the pixels behind it fail the depth test instead of being shaded twice.
+/// `order` is a reusable buffer of (distance squared, mesh index).
+pub fn visible_meshes_front_to_back(
+    meshes: &[Mesh],
+    camera_pos: &Point3<f32>,
+    planes: &[Vector4<f32>; 6],
+    order: &mut Vec<(f32, usize)>,
+) {
+    order.clear();
+    for (i, mesh) in meshes.iter().enumerate() {
+        if !is_mesh_visible(mesh, planes) {
+            continue;
+        }
+        let d = (mesh.world_bounds_center() - camera_pos).norm_squared();
+        order.push((d, i));
+    }
+    order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
 }
 
 /// Rasterize all triangles of a mesh into the framebuffer.

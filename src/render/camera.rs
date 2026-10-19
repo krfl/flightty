@@ -21,8 +21,24 @@ pub fn fpv_view_matrix(drone: &DroneState, config: &DroneConfig) -> Matrix4<f32>
     isometry.inverse().to_homogeneous()
 }
 
-/// Build a perspective projection matrix.
-pub fn projection_matrix(fov_deg: f32, aspect: f32) -> Matrix4<f32> {
-    Perspective3::new(aspect, fov_deg.to_radians(), 0.05, 200.0).to_homogeneous()
+/// Upper bound on the derived vertical FOV, for terminals that are taller than
+/// they are wide.
+const MAX_VERTICAL_FOV_DEG: f32 = 100.0;
+
+/// Build a perspective projection matrix from a horizontal field of view.
+///
+/// The horizontal FOV comes from the drone profile, since the O4 Wide and O4
+/// Pro lenses differ. FPV cameras are wide, but a rectilinear projection much
+/// past 120 degrees stretches the edges enough to read as a fisheye.
+///
+/// `Perspective3` takes a *vertical* FOV, which means a fixed value there gets
+/// multiplied out by the aspect ratio and produces a far wider image on a short,
+/// wide terminal than on a tall one. Fixing the horizontal FOV instead and
+/// solving for the vertical keeps the view consistent across window shapes.
+pub fn projection_matrix(hfov_deg: f32, aspect: f32) -> Matrix4<f32> {
+    let half_h = (hfov_deg.to_radians() * 0.5).tan();
+    let vfov = 2.0 * (half_h / aspect.max(1e-3)).atan();
+    let vfov = vfov.min(MAX_VERTICAL_FOV_DEG.to_radians());
+    Perspective3::new(aspect, vfov, 0.05, 200.0).to_homogeneous()
 }
 
