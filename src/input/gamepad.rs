@@ -1,7 +1,8 @@
-use gilrs::{Axis, EventType, Gilrs};
+use gilrs::{Axis, EventType, GamepadId, Gilrs};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use super::controls::StickState;
 
@@ -155,38 +156,74 @@ pub const ALL_AXES: [Axis; 8] = [
     Axis::DPadY,
 ];
 
+/// How often to check the connected gamepad list by hand. Connect and
+/// disconnect normally arrive as events, this catches the ones that get lost.
+const SCAN_INTERVAL: Duration = Duration::from_secs(1);
+
 /// Manages gamepad/radio controller input via gilrs.
+///
+/// One controller is followed at a time. If it goes away the next connected
+/// one is adopted, and a periodic scan picks up controllers whose connect
+/// event never arrived.
 pub struct GamepadInput {
     gilrs: Gilrs,
+    /// The controller being followed, if any.
+    id: Option<GamepadId>,
     pub connected: bool,
     pub name: String,
     pub sticks: StickState,
     pub mapping: AxisMapping,
     /// Last known values for ALL axes seen via events (including unmapped ones).
     pub live_axes: HashMap<Axis, f32>,
+    last_scan: Instant,
 }
 
 impl GamepadInput {
     pub fn new() -> Option<Self> {
         let gilrs = Gilrs::new().ok()?;
-
-        let mut connected = false;
-        let mut name = String::new();
-        if let Some((_id, gamepad)) = gilrs.gamepads().next() {
-            connected = true;
-            name = gamepad.name().to_string();
-        }
-
-        let mapping = if connected { AxisMapping::load(&name) } else { AxisMapping::default() };
-
-        Some(Self {
+        let mut gp = Self {
             gilrs,
-            connected,
-            name,
+            id: None,
+            connected: false,
+            name: String::new(),
             sticks: StickState::default(),
-            mapping,
+            mapping: AxisMapping::default(),
             live_axes: HashMap::new(),
-        })
+            last_scan: Instant::now(),
+        };
+        gp.adopt_any();
+        Some(gp)
+    }
+
+    /// Start following a controller. Stale axis values from a previous one
+    /// are dropped so nothing moves until the new sticks report in.
+    fn adopt(&mut self, id: GamepadId) {
+        let name = self.gilrs.gamepad(id).name().to_string();
+        self.mapping = AxisMapping::load(&name);
+        self.id = Some(id);
+        self.connected = true;
+        self.name = name;
+        self.live_axes.clear();
+        self.sticks = StickState::default();
+    }
+
+    /// Follow the first connected controller gilrs knows about.
+    fn adopt_any(&mut self) -> bool {
+        match self.gilrs.gamepads().next() {
+            Some((id, _)) => {
+                self.adopt(id);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn forget(&mut self) {
+        self.id = None;
+        self.connected = false;
+        self.name.clear();
+        self.live_axes.clear();
+        self.sticks = StickState::default();
     }
 
     fn read_axis(&self, assignment: &AxisAssignment) -> f32 {
@@ -195,40 +232,71 @@ impl GamepadInput {
         if assignment.inverted { -val } else { val }
     }
 
-    /// Poll gamepad events and update stick state.
+    /// True once the throttle axis has reported a value since the controller
+    /// was adopted. Before that the throttle reads as zero, but it must not
+    /// count as "stick low" for arming.
+    pub fn throttle_live(&self) -> bool {
+        self.connected && self.live_axes.contains_key(&self.mapping.throttle.axis)
+    }
+
+    /// Poll gamepad events and update stick state. Returns true when a
+    /// controller was adopted this call, so the caller can disarm.
     pub fn poll(&mut self) -> bool {
+        let mut adopted = false;
+
         while let Some(event) = self.gilrs.next_event() {
             match event.event {
                 EventType::Connected => {
-                    let gp = self.gilrs.gamepad(event.id);
-                    self.connected = true;
-                    self.name = gp.name().to_string();
-                    self.mapping = AxisMapping::load(&self.name);
-                    self.live_axes.clear();
+                    if self.id.is_none() {
+                        self.adopt(event.id);
+                        adopted = true;
+                    }
                 }
                 EventType::Disconnected => {
-                    self.connected = false;
-                    self.name.clear();
+                    if self.id == Some(event.id) {
+                        self.forget();
+                        adopted |= self.adopt_any();
+                    }
                 }
                 EventType::AxisChanged(axis, value, _) => {
-                    self.live_axes.insert(axis, value);
+                    if self.id == Some(event.id) {
+                        self.live_axes.insert(axis, value);
+                    }
                 }
                 _ => {}
             }
         }
 
+        // Fallback for missed events: confirm the current controller is still
+        // there, or look for one if we have none.
+        if self.last_scan.elapsed() >= SCAN_INTERVAL {
+            self.last_scan = Instant::now();
+            match self.id {
+                Some(id) if self.gilrs.connected_gamepad(id).is_none() => {
+                    self.forget();
+                    adopted |= self.adopt_any();
+                }
+                None => adopted |= self.adopt_any(),
+                _ => {}
+            }
+        }
+
         if !self.connected {
-            return false;
+            return adopted;
         }
 
         // Read all axes from event-based live values (works for Unknown axes too)
-        let raw_throttle = self.read_axis(&self.mapping.throttle.clone());
-        self.sticks.throttle = (raw_throttle * 0.5 + 0.5).clamp(0.0, 1.0);
+        self.sticks.throttle = if self.throttle_live() {
+            let raw = self.read_axis(&self.mapping.throttle.clone());
+            (raw * 0.5 + 0.5).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         self.sticks.yaw = self.read_axis(&self.mapping.yaw.clone());
         self.sticks.pitch = self.read_axis(&self.mapping.pitch.clone());
         self.sticks.roll = self.read_axis(&self.mapping.roll.clone());
 
-        true
+        adopted
     }
 
     /// Get all axis values for the debug display (from events, catches everything).

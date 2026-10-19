@@ -8,6 +8,7 @@ use ratatui::backend::CrosstermBackend;
 use crate::app::{App, AppState, MenuOption, MENU_OPTIONS};
 use crate::audio::music::Track;
 use crate::input::controls::StickState;
+use crate::input::gamepad::GamepadInput;
 use crate::physics::drone::{physics_step, DroneState};
 use crate::render::camera;
 use crate::render::font;
@@ -28,6 +29,8 @@ const TARGET_FPS: u64 = 60;
 /// noticeable share of a 16 ms frame. Sleep until this close to the deadline
 /// and spin the rest.
 const SPIN_MARGIN: Duration = Duration::from_micros(1500);
+/// How often to retry opening the gamepad backend when it failed at startup.
+const GAMEPAD_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 
 pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> std::io::Result<()> {
     let mut accumulator = 0.0f32;
@@ -47,9 +50,19 @@ pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
         // Sync input from thread
         app.input.sync_from_shared();
 
-        // Poll gamepad
-        if let Some(ref mut gp) = app.gamepad {
-            gp.poll();
+        // Poll gamepad. If gilrs failed to start, try again now and then so a
+        // radio plugged in after launch still gets picked up.
+        match app.gamepad {
+            Some(ref mut gp) => {
+                if gp.poll() {
+                    app.flight_controls_armed = false;
+                }
+            }
+            None if app.gamepad_retry_at <= now => {
+                app.gamepad = GamepadInput::new();
+                app.gamepad_retry_at = now + GAMEPAD_RETRY_INTERVAL;
+            }
+            None => {}
         }
 
         // Get terminal size + resize framebuffer
@@ -225,8 +238,8 @@ fn handle_flying_input(app: &mut App, frame_time: f32, _accumulator: &mut f32) {
     if use_gamepad {
         let gp = app.gamepad.as_ref().unwrap();
         if !app.flight_controls_armed {
-            // Wait for throttle near zero before arming
-            if gp.sticks.throttle < 0.05 {
+            // Wait for a real throttle reading near zero before arming
+            if gp.throttle_live() && gp.sticks.throttle < 0.05 {
                 app.flight_controls_armed = true;
             }
         }

@@ -40,6 +40,8 @@ pub struct App {
     pub framebuffer: Framebuffer,
     pub input: InputState,
     pub gamepad: Option<GamepadInput>,
+    /// When to next try opening the gamepad backend if `gamepad` is None.
+    pub gamepad_retry_at: std::time::Instant,
     pub render_mode: RenderMode,
     pub kitty: KittyEncoder,
     /// Reusable per-mesh clip-space vertex scratch for the rasterizer.
@@ -76,6 +78,7 @@ impl App {
             framebuffer: Framebuffer::new(160, 96),
             input: InputState::new(),
             gamepad,
+            gamepad_retry_at: std::time::Instant::now(),
             render_mode: if kitty_supported { RenderMode::Kitty } else { RenderMode::HalfBlock },
             kitty: KittyEncoder::new(),
             raster_verts: Vec::new(),
