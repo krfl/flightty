@@ -11,7 +11,7 @@ A physics-based FPV drone simulator that runs in the terminal. Written in Rust.
 - **Physics simulation**: quaternion-based orientation, Betaflight rates you can copy from the configurator, throttle-squared thrust with motor spool-up, body-frame drag that is higher through the prop disc than edge-on, per-axis rate response
 - **Drone profiles**: a 3 inch (RATE S30 Pro, O4 Wide) and a 5 inch (ItsFPV ERA 5, O4 Pro) with their own weight, thrust, drag, camera tilt and field of view. Swap with `N`, the choice is remembered
 - **Two render modes**: HalfBlock (unicode characters, works everywhere) and Kitty Graphics Protocol (real pixels, double-buffered)
-- **Auto-detection**: automatically selects Kitty graphics when running in a supported terminal (Kitty, WezTerm, Ghostty)
+- **Auto-detection**: asks the terminal at startup whether it supports Kitty graphics and uses it if so
 - **Radio controller support**: plug in a RadioMaster TX16S/TX15 or any USB gamepad (PS5, Xbox) via `gilrs`
 - **Per-controller axis profiles**: axis mappings saved per controller name, auto-loaded on connect
 - **Keyboard controls**: smoothed analog-style input from binary keys
@@ -57,7 +57,7 @@ cargo run --release
 
 **HalfBlock** uses `▀` characters with foreground/background colors. Works in any terminal with truecolor support.
 
-**Kitty Graphics Protocol** sends real pixel data to the terminal. Double-buffered for flicker-free rendering. Auto-selected when running in [Kitty](https://sw.kovidgoyal.net/kitty/), [WezTerm](https://wezfurlong.org/wezterm/), or [Ghostty](https://ghostty.org/). Reduce your terminal font size for higher resolution.
+**Kitty Graphics Protocol** sends real pixel data to the terminal. Double-buffered for flicker-free rendering. Auto-selected when the terminal answers the protocol's support query, as [Kitty](https://sw.kovidgoyal.net/kitty/), [WezTerm](https://wezfurlong.org/wezterm/), [Ghostty](https://ghostty.org/) and Rex do. If the terminal doesn't reply at all, flightty falls back to guessing from `TERM` and `TERM_PROGRAM`. Reduce your terminal font size for higher resolution.
 
 ## Music
 

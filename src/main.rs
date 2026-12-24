@@ -34,13 +34,18 @@ fn main() -> io::Result<()> {
     )
     .is_ok();
 
+    // Ask the terminal whether it speaks the kitty graphics protocol. This has
+    // to happen in raw mode and before crossterm starts reading input, so the
+    // reply doesn't end up parsed as key presses.
+    let kitty_supported = render::terminal::detect_kitty_support();
+
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
     terminal.clear()?;
 
     // Create app (starts in menu state with a default scene)
     let scene = world::scene::test_course();
-    let mut app = app::App::new(scene);
+    let mut app = app::App::new(scene, kitty_supported);
     // Clean up kitty images on exit
     let _ = render::terminal::cleanup_kitty();
 

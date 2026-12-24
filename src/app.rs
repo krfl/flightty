@@ -63,12 +63,11 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(scene: Scene) -> Self {
+    pub fn new(scene: Scene, kitty_supported: bool) -> Self {
         let profile_index = profile::load_choice();
         let config = PROFILES[profile_index].config;
         let drone = DroneState::new(scene.spawn_position, scene.spawn_orientation);
         let gamepad = GamepadInput::new();
-        let kitty_supported = crate::render::terminal::detect_kitty_support();
 
         Self {
             drone,

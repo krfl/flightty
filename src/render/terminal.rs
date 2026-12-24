@@ -45,8 +45,114 @@ impl RenderMode {
     }
 }
 
-/// Detect if the terminal supports the Kitty graphics protocol via env vars.
+/// Detect if the terminal supports the Kitty graphics protocol.
+///
+/// Asks the terminal directly, the way the kitty spec suggests: send a graphics
+/// query followed by a primary device attributes request (DA1). Every terminal
+/// answers DA1, so once that reply arrives we know whether a graphics reply came
+/// before it. Falls back to guessing from env vars if the terminal stays quiet
+/// or stdin isn't a terminal. Expects raw mode to be on already.
 pub fn detect_kitty_support() -> bool {
+    match query_kitty_support() {
+        Some(supported) => supported,
+        None => kitty_support_from_env(),
+    }
+}
+
+/// How long to wait for the terminal's replies. Local terminals answer within
+/// a millisecond or two, so this only matters over slow links or when the
+/// terminal never answers at all.
+#[cfg(unix)]
+const QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1000);
+
+#[cfg(unix)]
+fn query_kitty_support() -> Option<bool> {
+    use std::time::Instant;
+
+    // SAFETY: isatty only inspects the descriptor.
+    if unsafe { libc::isatty(libc::STDOUT_FILENO) == 0 } {
+        return None;
+    }
+    // Read the reply where crossterm reads input: stdin if it's a terminal,
+    // otherwise the controlling terminal.
+    let tty;
+    // SAFETY: isatty only inspects the descriptor.
+    let stdin_fd = if unsafe { libc::isatty(libc::STDIN_FILENO) } == 1 {
+        libc::STDIN_FILENO
+    } else {
+        tty = std::fs::File::open("/dev/tty").ok()?;
+        std::os::fd::AsRawFd::as_raw_fd(&tty)
+    };
+
+    {
+        let mut stdout = io::stdout().lock();
+        // A 1x1 RGB image, query only (a=q), so nothing gets stored or drawn.
+        stdout
+            .write_all(b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c")
+            .ok()?;
+        stdout.flush().ok()?;
+    }
+
+    let deadline = Instant::now() + QUERY_TIMEOUT;
+    let mut reply = Vec::new();
+    let mut chunk = [0u8; 256];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        let mut pfd = libc::pollfd { fd: stdin_fd, events: libc::POLLIN, revents: 0 };
+        // SAFETY: pfd is a valid pollfd and we pass a count of one.
+        let ready = unsafe { libc::poll(&mut pfd, 1, left.as_millis().max(1) as libc::c_int) };
+        if ready < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return None;
+        }
+        if ready == 0 {
+            return None;
+        }
+        // SAFETY: chunk is a valid buffer of the length we pass.
+        let n = unsafe { libc::read(stdin_fd, chunk.as_mut_ptr().cast(), chunk.len()) };
+        if n <= 0 {
+            return None;
+        }
+        reply.extend_from_slice(&chunk[..n as usize]);
+        if let Some(supported) = parse_query_reply(&reply) {
+            return Some(supported);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn query_kitty_support() -> Option<bool> {
+    None
+}
+
+/// Reads the replies to the graphics query and DA1. Returns `None` until the
+/// DA1 reply is complete, then whether a graphics reply said OK.
+fn parse_query_reply(reply: &[u8]) -> Option<bool> {
+    let da1_start = find(reply, b"\x1b[?")?;
+    let da1_body = &reply[da1_start + 3..];
+    let end = da1_body.iter().position(|&b| !(b.is_ascii_digit() || b == b';'))?;
+    if da1_body[end] != b'c' {
+        return None;
+    }
+    let before_da1 = &reply[..da1_start];
+    Some(
+        find(before_da1, b"\x1b_Gi=31;")
+            .is_some_and(|i| before_da1[i + 8..].starts_with(b"OK")),
+    )
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// Guess kitty graphics support from env vars, for when the terminal can't be
+/// asked.
+fn kitty_support_from_env() -> bool {
     if let Ok(term) = std::env::var("TERM") {
         if term.contains("kitty") {
             return true;
@@ -272,3 +378,35 @@ fn render_halfblock(fb: &Framebuffer, area: Rect, buf: &mut Buffer) {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::parse_query_reply;
+
+    #[test]
+    fn graphics_ok_before_da1_means_supported() {
+        assert_eq!(parse_query_reply(b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22c"), Some(true));
+    }
+
+    #[test]
+    fn da1_alone_means_unsupported() {
+        assert_eq!(parse_query_reply(b"\x1b[?62;4;22c"), Some(false));
+    }
+
+    #[test]
+    fn graphics_error_means_unsupported() {
+        let reply = b"\x1b_Gi=31;ENOTSUPPORTED:no\x1b\\\x1b[?62c";
+        assert_eq!(parse_query_reply(reply), Some(false));
+    }
+
+    #[test]
+    fn waits_for_complete_da1() {
+        assert_eq!(parse_query_reply(b"\x1b_Gi=31;OK\x1b\\"), None);
+        assert_eq!(parse_query_reply(b"\x1b_Gi=31;OK\x1b\\\x1b[?62;2"), None);
+    }
+
+    #[test]
+    fn ignores_input_mixed_in() {
+        assert_eq!(parse_query_reply(b"w\x1b_Gi=31;OK\x1b\\a\x1b[?1;2c"), Some(true));
+    }
+}

@@ -570,6 +570,7 @@ dependencies = [
  "crossterm",
  "flate2",
  "gilrs",
+ "libc",
  "nalgebra",
  "rand 0.9.4",
  "ratatui",
