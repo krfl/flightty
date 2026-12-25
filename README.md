@@ -8,8 +8,8 @@ A physics-based FPV drone simulator that runs in the terminal. Written in Rust.
 
 ## Features
 
-- **Physics simulation**: quaternion-based orientation, Betaflight rates you can copy from the configurator, throttle-squared thrust with motor spool-up, body-frame drag that is higher through the prop disc than edge-on, per-axis rate response
-- **Drone profiles**: a 3 inch (RATE S30 Pro, O4 Wide) and a 5 inch (ItsFPV ERA 5, O4 Pro) with their own weight, thrust, drag, camera tilt and field of view. Swap with `N`, the choice is remembered
+- **Physics simulation**: the drone is a rigid body with four motors, and a Betaflight style flight controller (rate PID, airmode, TPA, I term relax) flies it with rates you can copy from the configurator. Prop thrust drops off as air comes through the props faster, and spinning props add drag when air crosses them sideways. Hits bounce and tumble the drone or crash it, depending on how hard they are
+- **Drone profiles**: a 5 inch, a 3 inch and a tinywhoop, each modelled on a real build (ItsFPV ERA 5, RATE S30 Pro and BetaFPV Air65 II) with its own weight, inertia, motors, props, drag, Betaflight tune, camera tilt and field of view. Swap with `N`, the choice is remembered
 - **Two render modes**: HalfBlock (unicode characters, works everywhere) and Kitty Graphics Protocol (real pixels, double-buffered)
 - **Auto-detection**: asks the terminal at startup whether it supports Kitty graphics and uses it if so
 - **Radio controller support**: plug in a RadioMaster TX16S/TX15 or any USB gamepad (PS5, Xbox) via `gilrs`
@@ -67,6 +67,7 @@ Music crafted specifically for this game.
 
 - [ratatui](https://ratatui.rs/) + [crossterm](https://docs.rs/crossterm/) for terminal UI
 - [nalgebra](https://nalgebra.org/) for linear algebra, quaternions, projections
+- [rapier](https://rapier.rs/) for rigid body motion and collisions
 - [gilrs](https://gitlab.com/gilrs-project/gilrs) for gamepad/joystick input
 - [rodio](https://docs.rs/rodio/) for audio playback
 - [base64](https://docs.rs/base64/) for Kitty graphics protocol encoding

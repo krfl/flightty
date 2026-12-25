@@ -1,3 +1,3 @@
 pub mod drone;
-pub mod integrator;
 pub mod profile;
+pub mod world;

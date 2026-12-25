@@ -9,7 +9,7 @@ use crate::app::{App, AppState, MenuOption, MENU_OPTIONS};
 use crate::audio::music::Track;
 use crate::input::controls::StickState;
 use crate::input::gamepad::GamepadInput;
-use crate::physics::drone::{physics_step, DroneState};
+use crate::physics::drone::DroneState;
 use crate::render::camera;
 use crate::render::font;
 use crate::render::framebuffer::{Color, Framebuffer};
@@ -18,7 +18,8 @@ use crate::render::terminal::{self, FpvView, RenderMode};
 use crate::ui::axis_mapping;
 use crate::ui::menu;
 
-const PHYSICS_HZ: f32 = 240.0;
+/// The flight controller's rate loop needs to run this fast to stay stable.
+const PHYSICS_HZ: f32 = 1000.0;
 const PHYSICS_DT: f32 = 1.0 / PHYSICS_HZ;
 const MAX_FRAME_TIME: f32 = 0.1;
 /// Rendering a frame costs one or two milliseconds of CPU, so the cap is set
@@ -257,13 +258,8 @@ fn handle_flying_input(app: &mut App, frame_time: f32, _accumulator: &mut f32) {
 fn run_flying_frame(app: &mut App, accumulator: &mut f32) {
     // Fixed timestep physics
     while *accumulator >= PHYSICS_DT {
-        physics_step(
-            &mut app.drone,
-            &app.config,
-            &app.input.sticks,
-            &app.scene.colliders,
-            PHYSICS_DT,
-        );
+        app.physics.step(&app.config, &app.input.sticks, PHYSICS_DT);
+        app.drone = app.physics.state();
         if !app.drone.crashed {
             app.flight_time += PHYSICS_DT;
         }

@@ -19,7 +19,7 @@ pub fn render_menu(
     }
 
     // Scale to fit: widest content must fit in framebuffer width.
-    // "> DRONE: S30 PRO 3IN" is the widest line at 20 chars.
+    // "> DRONE: TINYWHOOP" is the widest line at 18 chars, with room to spare.
     let max_chars = 20;
     let drone_line = format!("DRONE: {}", drone_label);
     let scale: u32 = ((w as u32 * 36 / 100) / (max_chars * 8)).clamp(1, 3);

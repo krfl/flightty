@@ -32,43 +32,6 @@ pub struct Aabb {
     pub max: Point3<f32>,
 }
 
-impl Aabb {
-    /// Test if a point is inside the AABB (with padding).
-    pub fn contains(&self, point: &Point3<f32>, padding: f32) -> bool {
-        point.x >= self.min.x - padding
-            && point.x <= self.max.x + padding
-            && point.y >= self.min.y - padding
-            && point.y <= self.max.y + padding
-            && point.z >= self.min.z - padding
-            && point.z <= self.max.z + padding
-    }
-
-    /// Push a point out of the AABB and return the push direction.
-    /// Returns None if the point is not inside.
-    pub fn push_out(&self, point: &Point3<f32>, padding: f32) -> Option<Vector3<f32>> {
-        if !self.contains(point, padding) {
-            return None;
-        }
-
-        // Find the axis with the smallest penetration
-        let penetrations = [
-            (point.x - (self.min.x - padding), Vector3::new(-1.0, 0.0, 0.0)),
-            ((self.max.x + padding) - point.x, Vector3::new(1.0, 0.0, 0.0)),
-            (point.y - (self.min.y - padding), Vector3::new(0.0, -1.0, 0.0)),
-            ((self.max.y + padding) - point.y, Vector3::new(0.0, 1.0, 0.0)),
-            (point.z - (self.min.z - padding), Vector3::new(0.0, 0.0, -1.0)),
-            ((self.max.z + padding) - point.z, Vector3::new(0.0, 0.0, 1.0)),
-        ];
-
-        let (min_pen, push_dir) = penetrations
-            .iter()
-            .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap())
-            .unwrap();
-
-        Some(*push_dir * *min_pen)
-    }
-}
-
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<[u32; 3]>,

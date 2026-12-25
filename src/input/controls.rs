@@ -103,7 +103,9 @@ impl InputState {
     pub fn update_sticks(&mut self, dt: f32) {
         let ramp_up = 3.0;
         let ramp_down = 4.0;
-        let throttle_rate = 0.75;
+        // Throttle per second while W or S is held. Hover is a fifth of a
+        // second away from zero and a punch to full takes under a second.
+        let throttle_rate = 1.2;
 
         let (w_held, s_held, a_held, d_held, i_held, k_held, j_held, l_held);
         {

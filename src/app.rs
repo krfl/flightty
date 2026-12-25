@@ -2,6 +2,7 @@ use crate::audio::music::SoundManager;
 use crate::input::controls::InputState;
 use crate::input::gamepad::GamepadInput;
 use crate::physics::drone::{DroneConfig, DroneState};
+use crate::physics::world::PhysicsWorld;
 use crate::physics::profile::{self, PROFILES};
 use crate::render::framebuffer::Framebuffer;
 use crate::render::terminal::{KittyEncoder, RenderMode};
@@ -32,7 +33,9 @@ pub const MENU_OPTIONS: &[MenuOption] = &[
 ];
 
 pub struct App {
+    /// Snapshot of the drone after the last physics step, for the camera and HUD.
     pub drone: DroneState,
+    pub physics: PhysicsWorld,
     pub config: DroneConfig,
     /// Index into `PROFILES` for the drone being flown.
     pub profile_index: usize,
@@ -66,11 +69,13 @@ impl App {
     pub fn new(scene: Scene, kitty_supported: bool) -> Self {
         let profile_index = profile::load_choice();
         let config = PROFILES[profile_index].config;
-        let drone = DroneState::new(scene.spawn_position, scene.spawn_orientation);
+        let physics = PhysicsWorld::new(&scene.colliders, scene.spawn_position, scene.spawn_orientation, &config);
+        let drone = physics.state();
         let gamepad = GamepadInput::new();
 
         Self {
             drone,
+            physics,
             config,
             profile_index,
             scene,
@@ -97,7 +102,13 @@ impl App {
     }
 
     pub fn reset(&mut self) {
-        self.drone = DroneState::new(self.scene.spawn_position, self.scene.spawn_orientation);
+        self.physics = PhysicsWorld::new(
+            &self.scene.colliders,
+            self.scene.spawn_position,
+            self.scene.spawn_orientation,
+            &self.config,
+        );
+        self.drone = self.physics.state();
         self.flight_time = 0.0;
         self.input.sticks = crate::input::controls::StickState::default();
         self.flight_controls_armed = false;
