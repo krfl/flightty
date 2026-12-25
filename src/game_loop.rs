@@ -51,7 +51,14 @@ pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
         let now = Instant::now();
         let frame_time = now.duration_since(last_time).as_secs_f32().min(MAX_FRAME_TIME);
         last_time = now;
-        accumulator += frame_time;
+        // Physics time only builds up while flying. Otherwise the time spent
+        // in the menu would all be simulated in one go when a flight starts,
+        // which froze the game for as long as that took.
+        if app.state == AppState::Flying {
+            accumulator += frame_time;
+        } else {
+            accumulator = 0.0;
+        }
 
         // Sync input from thread
         app.input.sync_from_shared();
