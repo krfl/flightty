@@ -7,7 +7,7 @@ use rapier3d::prelude::*;
 
 use super::drone::{DroneConfig, DroneModel, DroneState, G};
 use crate::input::controls::StickState;
-use crate::world::mesh::Aabb;
+use crate::world::mesh::Collider;
 
 /// Upside down and touching anything counts as a crash too, since the props
 /// hit first and there's no turtle mode to flip it back over.
@@ -60,7 +60,7 @@ pub struct PhysicsWorld {
 
 impl PhysicsWorld {
     pub fn new(
-        obstacles: &[Aabb],
+        obstacles: &[Collider],
         spawn_position: Point3<f32>,
         spawn_orientation: UnitQuaternion<f32>,
         config: &DroneConfig,
@@ -74,15 +74,12 @@ impl PhysicsWorld {
                 .friction(SCENERY_FRICTION)
                 .build(),
         );
-        for aabb in obstacles {
-            let half = (aabb.max - aabb.min) * 0.5;
-            let center = aabb.min + half;
-            colliders.insert(
-                ColliderBuilder::cuboid(half.x, half.y, half.z)
-                    .translation(to_vec(&center.coords))
-                    .friction(SCENERY_FRICTION)
-                    .build(),
-            );
+        for obstacle in obstacles {
+            let points: Vec<Vector> = obstacle.points.iter().map(|p| to_vec(&p.coords)).collect();
+            // A flat or degenerate shape has no hull and nothing to hit.
+            if let Some(builder) = ColliderBuilder::convex_hull(&points) {
+                colliders.insert(builder.friction(SCENERY_FRICTION).build());
+            }
         }
 
         // Never start inside the ground.
@@ -219,7 +216,7 @@ mod tests {
 
     const DT: f32 = 1.0 / 1000.0;
 
-    fn world_at(config: &DroneConfig, height: f32, obstacles: &[Aabb]) -> PhysicsWorld {
+    fn world_at(config: &DroneConfig, height: f32, obstacles: &[Collider]) -> PhysicsWorld {
         PhysicsWorld::new(obstacles, Point3::new(0.0, height, 0.0), UnitQuaternion::identity(), config)
     }
 
@@ -384,16 +381,16 @@ mod tests {
     #[test]
     fn soft_wall_contact_bounces_and_fast_contact_crashes() {
         let config = PROFILES[0].config;
-        let wall = Aabb { min: Point3::new(1.0, -1.0, -5.0), max: Point3::new(2.0, 10.0, 5.0) };
+        let wall = Collider::upright_box(Point3::new(1.0, -1.0, -5.0), Point3::new(2.0, 10.0, 5.0));
 
-        let mut slow = world_at(&config, 5.0, &[wall]);
+        let mut slow = world_at(&config, 5.0, std::slice::from_ref(&wall));
         slow.bodies[slow.body].set_gravity_scale(0.0, true);
         slow.bodies[slow.body].set_linvel(Vector::new(2.0, 0.0, 0.0), true);
         fly(&mut slow, &config, &StickState::default(), 1.0);
         assert!(!slow.state().crashed);
         assert!(slow.state().position.x < 1.0 - config.collision_radius + 0.01);
 
-        let mut fast = world_at(&config, 5.0, &[wall]);
+        let mut fast = world_at(&config, 5.0, std::slice::from_ref(&wall));
         fast.bodies[fast.body].set_gravity_scale(0.0, true);
         fast.bodies[fast.body].set_linvel(Vector::new(15.0, 0.0, 0.0), true);
         fly(&mut fast, &config, &StickState::default(), 1.0);
@@ -402,10 +399,10 @@ mod tests {
 
     #[test]
     fn whoop_survives_a_hit_that_breaks_a_five_inch() {
-        let wall = Aabb { min: Point3::new(1.0, -1.0, -5.0), max: Point3::new(2.0, 10.0, 5.0) };
+        let wall = Collider::upright_box(Point3::new(1.0, -1.0, -5.0), Point3::new(2.0, 10.0, 5.0));
         for (index, survives) in [(0, false), (2, true)] {
             let config = PROFILES[index].config;
-            let mut world = world_at(&config, 5.0, &[wall]);
+            let mut world = world_at(&config, 5.0, std::slice::from_ref(&wall));
             world.bodies[world.body].set_gravity_scale(0.0, true);
             world.bodies[world.body].set_linvel(Vector::new(8.0, 0.0, 0.0), true);
             fly(&mut world, &config, &StickState::default(), 1.0);
@@ -421,7 +418,7 @@ mod tests {
         fly(&mut on_ground, &config, &StickState::default(), 1.0);
         assert!(on_ground.state().crashed);
 
-        let block = Aabb { min: Point3::new(-1.0, 0.0, -1.0), max: Point3::new(1.0, 2.0, 1.0) };
+        let block = Collider::upright_box(Point3::new(-1.0, 0.0, -1.0), Point3::new(1.0, 2.0, 1.0));
         let mut on_box = PhysicsWorld::new(&[block], Point3::new(0.0, 2.2, 0.0), flipped, &config);
         fly(&mut on_box, &config, &StickState::default(), 1.0);
         assert!(on_box.state().crashed);

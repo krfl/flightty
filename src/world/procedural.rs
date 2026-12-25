@@ -1,474 +1,814 @@
-use nalgebra::{Point3, UnitQuaternion, Vector3};
-use rand::Rng;
+//! Course generator. A course is a closed race line with gates and features
+//! set along it, freestyle spots on their own patches of ground around it, a
+//! landmark in the middle and a ring of trees at the edge.
+//!
+//! Everything stands on the ground or rests on something else, and
+//! every feature on the line is turned to face along it. Spots keep clear of
+//! the line and of each other, so nothing ends up inside anything else.
+
+use nalgebra::{Point3, UnitQuaternion, Vector2, Vector3};
+use rand::rngs::StdRng;
+use rand::seq::SliceRandom;
+use rand::{Rng, SeedableRng};
 
 use crate::render::framebuffer::Color;
-use crate::world::mesh::Mesh;
 use crate::world::primitives;
 use crate::world::scene::Scene;
+use crate::world::mesh::Mesh;
 
+/// Freestyle spots stay within this distance of the center on both axes, m.
 const MAP_HALF: f32 = 85.0;
-const SPAWN_CLEAR: f32 = 12.0;
-const MIN_OBJECT_SPACING: f32 = 8.0;
+/// Free space kept on each side of the race line, m.
+const CORRIDOR: f32 = 7.0;
+/// Room left between neighbouring freestyle spots, m.
+const SPOT_GAP: f32 = 3.0;
+/// Distance along the line from the start to the first gate and from the last
+/// gate back to the start, m.
+const START_STRAIGHT: f32 = 16.0;
+/// Rough distance along the line between gates, m.
+const GATE_SPACING: f32 = 22.0;
+const GATE_WIDTH: f32 = 3.2;
+const GATE_HEIGHT: f32 = 2.4;
+/// Thickness of gate posts and beams, as `primitives::gate` builds them.
+const GATE_BAR: f32 = 0.15;
+/// Height the race line runs at on the start pad, m.
+const START_HEIGHT: f32 = 1.0;
+/// Highest map number. Small enough to read off the menu.
+pub const MAX_SEED: u32 = 999_999;
 
-// ─── Color palette system ───
+const CONCRETE: Color = Color::new(150, 150, 145);
+const DARK_CONCRETE: Color = Color::new(100, 100, 105);
+const STEEL: Color = Color::new(120, 125, 135);
+const PAD: Color = Color::new(105, 105, 100);
+const BARK: Color = Color::new(90, 60, 35);
+const LEAVES: [Color; 3] = [Color::new(40, 110, 50), Color::new(30, 90, 45), Color::new(60, 120, 40)];
+const CONTAINERS: [Color; 5] = [
+    Color::new(150, 70, 45),
+    Color::new(40, 80, 140),
+    Color::new(50, 110, 70),
+    Color::new(200, 110, 40),
+    Color::new(130, 130, 130),
+];
+const MAST_RED: Color = Color::new(210, 50, 40);
+const MAST_WHITE: Color = Color::new(225, 225, 225);
 
-struct Palette {
-    primary: Color,
-    secondary: Color,
-    accent: Color,
-    structure: Color,
-    dark: Color,
-}
-
+/// Gate colors for a course: the first gate, then the rest in turn.
 const PALETTES: [[Color; 3]; 5] = [
-    [Color::new(255, 100, 30), Color::new(30, 150, 255), Color::new(255, 220, 30)],   // orange/blue/yellow
-    [Color::new(30, 220, 80), Color::new(180, 50, 220), Color::new(255, 80, 180)],    // green/purple/pink
-    [Color::new(30, 220, 220), Color::new(220, 40, 40), Color::new(255, 220, 30)],    // cyan/red/yellow
-    [Color::new(255, 100, 30), Color::new(30, 220, 80), Color::new(30, 150, 255)],    // orange/green/blue
-    [Color::new(180, 50, 220), Color::new(30, 220, 220), Color::new(255, 100, 30)],   // purple/cyan/orange
+    [Color::new(255, 100, 30), Color::new(30, 150, 255), Color::new(255, 220, 30)],
+    [Color::new(30, 220, 80), Color::new(180, 50, 220), Color::new(255, 80, 180)],
+    [Color::new(30, 220, 220), Color::new(220, 40, 40), Color::new(255, 220, 30)],
+    [Color::new(255, 100, 30), Color::new(30, 220, 80), Color::new(30, 150, 255)],
+    [Color::new(180, 50, 220), Color::new(30, 220, 220), Color::new(255, 100, 30)],
 ];
 
-fn random_palette(rng: &mut impl Rng) -> Palette {
-    let colors = PALETTES[rng.random_range(0..PALETTES.len())];
-    Palette {
-        primary: colors[0],
-        secondary: colors[1],
-        accent: colors[2],
-        structure: Color::new(90, 90, 90),
-        dark: Color::new(60, 60, 60),
-    }
-}
-
-impl Palette {
-    fn pick(&self, rng: &mut impl Rng) -> Color {
-        match rng.random_range(0..3) {
-            0 => self.primary,
-            1 => self.secondary,
-            _ => self.accent,
-        }
-    }
-}
-
-fn in_bounds(x: f32, z: f32) -> bool {
-    x.abs() < MAP_HALF && z.abs() < MAP_HALF
-}
-
-fn clear_of_spawn(x: f32, z: f32) -> bool {
-    (x * x + z * z).sqrt() > SPAWN_CLEAR
-}
-
-fn far_enough(x: f32, z: f32, placed: &[(f32, f32)], min_dist: f32) -> bool {
-    placed.iter().all(|&(px, pz)| {
-        let dx = x - px;
-        let dz = z - pz;
-        (dx * dx + dz * dz).sqrt() >= min_dist
-    })
-}
-
-/// Generate a random freestyle course.
+/// A course from a random map number.
 pub fn random_course() -> Scene {
-    let mut rng = rand::rng();
-    let mut meshes = Vec::new();
-    let mut placed: Vec<(f32, f32)> = Vec::new();
-    let pal = random_palette(&mut rng);
-
-    // Ground plane
-    meshes.extend(primitives::ground_plane(200.0, 50, 8));
-
-    // Central landmark, always present to help with orientation
-    generate_landmark(&mut rng, &pal, &mut meshes, &mut placed);
-
-    // Gate circuit with sequences and height variation
-    let first_gate = generate_gate_circuit(&mut rng, &pal, &mut meshes, &mut placed);
-
-    // Freestyle clusters: 4-6 spread around
-    let num_clusters = rng.random_range(4..=6);
-    for _ in 0..num_clusters {
-        for _ in 0..15 {
-            let angle = rng.random_range(0.0..std::f32::consts::TAU);
-            let dist = rng.random_range(20.0..75.0f32);
-            let cx = angle.cos() * dist;
-            let cz = angle.sin() * dist;
-            if in_bounds(cx, cz) && clear_of_spawn(cx, cz) && far_enough(cx, cz, &placed, MIN_OBJECT_SPACING) {
-                generate_cluster(&mut rng, &pal, cx, cz, &mut meshes);
-                placed.push((cx, cz));
-                break;
-            }
-        }
-    }
-
-    // Scattered obstacles
-    let num_scattered = rng.random_range(12..=20);
-    for _ in 0..num_scattered {
-        for _ in 0..10 {
-            let x = rng.random_range(-75.0..75.0f32);
-            let z = rng.random_range(-75.0..75.0f32);
-            if in_bounds(x, z) && clear_of_spawn(x, z) && far_enough(x, z, &placed, 6.0) {
-                generate_scattered(&mut rng, &pal, x, z, &mut meshes);
-                placed.push((x, z));
-                break;
-            }
-        }
-    }
-
-    // Power loop pillars near spawn
-    for i in 0..3 {
-        let x = -4.0 + i as f32 * 4.0;
-        let h = rng.random_range(6.0..10.0);
-        meshes.push(primitives::pillar(Point3::new(x, 0.0, -15.0), 0.4, h, pal.pick(&mut rng)));
-    }
-
-    // Spawn facing the first gate
-    let spawn_rot = if let Some((gx, gz)) = first_gate {
-        let dir = Vector3::new(gx, 0.0, gz).normalize();
-        UnitQuaternion::face_towards(&dir, &Vector3::y())
-    } else {
-        UnitQuaternion::identity()
-    };
-
-    Scene::finalize(meshes, Point3::new(0.0, 0.05, 0.0), spawn_rot)
+    course(rand::rng().random_range(0..=MAX_SEED))
 }
 
-// ─── Central landmark ───
+/// The course for a map number. The same number always gives the same course.
+pub fn course(seed: u32) -> Scene {
+    let mut rng = StdRng::seed_from_u64(seed as u64);
+    let palette = PALETTES[rng.random_range(0..PALETTES.len())];
+    let line = RaceLine::new(&mut rng);
+    let mut b = Builder { rng, palette, meshes: Vec::new(), spots: Vec::new() };
 
-fn generate_landmark(rng: &mut impl Rng, pal: &Palette, meshes: &mut Vec<Mesh>, placed: &mut Vec<(f32, f32)>) {
-    let cx = rng.random_range(-10.0..10.0f32);
-    let cz = rng.random_range(-25.0..-15.0f32);
+    b.meshes.extend(primitives::ground_plane(200.0, 50, 8));
+    let flight_path = b.track(&line);
+    b.landmark(&line);
+    b.freestyle_spots(&line);
+    b.tree_line();
 
-    match rng.random_range(0..3) {
-        0 => {
-            // Tall tower with archway
-            let h = rng.random_range(12.0..20.0);
-            meshes.push(primitives::pillar(Point3::new(cx, 0.0, cz), 1.2, h, pal.primary));
-            // Archway at base
-            meshes.push(primitives::pillar(Point3::new(cx - 3.0, 0.0, cz), 0.5, 6.0, pal.secondary));
-            meshes.push(primitives::pillar(Point3::new(cx + 3.0, 0.0, cz), 0.5, 6.0, pal.secondary));
-            meshes.push(primitives::wall(Point3::new(cx, 5.5, cz), 0.0, 6.5, 1.0, 0.4, pal.secondary));
-            meshes.extend(primitives::gate(Point3::new(cx, 0.0, cz), 0.0, 4.0, 4.5, pal.accent));
-        }
-        1 => {
-            // Stacked cubes monument
-            meshes.push(primitives::cube(Point3::new(cx, 3.0, cz), 6.0, pal.structure));
-            meshes.push(primitives::cube(Point3::new(cx, 9.0, cz), 5.0, pal.dark));
-            meshes.push(primitives::cube(Point3::new(cx, 14.0, cz), 3.0, pal.primary));
-            // Gates on two sides
-            meshes.extend(primitives::gate(Point3::new(cx, 0.0, cz + 3.0), 0.0, 3.5, 4.5, pal.accent));
-            meshes.extend(primitives::gate(Point3::new(cx + 3.0, 0.0, cz), 90.0, 3.5, 4.5, pal.secondary));
-        }
-        _ => {
-            // Four pillars with high bridge; fly under or over
-            let h = rng.random_range(10.0..15.0);
-            for &(dx, dz) in &[(-4.0, -4.0), (4.0, -4.0), (-4.0, 4.0), (4.0, 4.0)] {
-                meshes.push(primitives::pillar(Point3::new(cx + dx, 0.0, cz + dz), 0.6, h, pal.primary));
-            }
-            meshes.push(primitives::wall(Point3::new(cx, h - 1.5, cz), 0.0, 9.0, 1.5, 9.0, pal.secondary));
-            meshes.extend(primitives::gate(Point3::new(cx, 0.0, cz), 0.0, 5.0, 4.0, pal.accent));
-            meshes.extend(primitives::gate(Point3::new(cx, 0.0, cz), 90.0, 5.0, 4.0, pal.accent));
-        }
-    }
-    placed.push((cx, cz));
+    // Start on a pad at the beginning of the line, nose along it. The drone
+    // looks down its own -z, so turn -z onto the line.
+    let start = line.at(0.0);
+    let dir = line.direction(0.0);
+    let pad = Frame::along(start, dir);
+    b.pad(&pad, 1.5, 1.5);
+    let facing = UnitQuaternion::from_axis_angle(&Vector3::y_axis(), (-dir.x).atan2(-dir.y));
+    Scene::finalize(b.meshes, Point3::new(start.x, 0.05, start.y), facing, flight_path, seed)
 }
 
-// ─── Gate circuit with sequences and height variation ───
+/// The race line on the ground: a smooth closed loop, stored as points about
+/// a metre apart, so a point's index is roughly its distance along the line.
+struct RaceLine {
+    points: Vec<Vector2<f32>>,
+}
 
-fn generate_gate_circuit(
-    rng: &mut impl Rng, pal: &Palette, meshes: &mut Vec<Mesh>, placed: &mut Vec<(f32, f32)>,
-) -> Option<(f32, f32)> {
-    let num_gates = rng.random_range(10..=14);
-    let radius_x = rng.random_range(35.0..65.0f32);
-    let radius_z = rng.random_range(35.0..65.0f32);
-    let offset_x = rng.random_range(-8.0..8.0f32);
-    let offset_z = rng.random_range(-10.0..0.0f32);
+impl RaceLine {
+    fn new(rng: &mut impl Rng) -> Self {
+        let n = rng.random_range(7..=9);
+        let control: Vec<Vector2<f32>> = (0..n)
+            .map(|i| {
+                let angle = i as f32 / n as f32 * std::f32::consts::TAU + rng.random_range(-0.15..0.15);
+                let radius = rng.random_range(40.0..66.0);
+                Vector2::new(angle.cos() * radius, angle.sin() * radius)
+            })
+            .collect();
 
-    let mut first_gate: Option<(f32, f32)> = None;
-    let gate_colors = [pal.primary, pal.secondary, pal.accent];
+        let mut dense = Vec::with_capacity(n * 50);
+        for i in 0..n {
+            let p = |k: usize| control[(i + k + n - 1) % n];
+            for step in 0..50 {
+                dense.push(catmull_rom(p(0), p(1), p(2), p(3), step as f32 / 50.0));
+            }
+        }
 
-    for i in 0..num_gates {
-        let angle = (i as f32 / num_gates as f32) * std::f32::consts::TAU
-            + rng.random_range(-0.12..0.12);
+        // Walk the dense loop and drop a point every metre.
+        let mut points = vec![dense[0]];
+        let mut carried = 0.0;
+        for i in 0..dense.len() {
+            let a = dense[i];
+            let b = dense[(i + 1) % dense.len()];
+            let seg = (b - a).norm();
+            let mut t = 1.0 - carried;
+            while t <= seg {
+                points.push(a + (b - a) * (t / seg));
+                t += 1.0;
+            }
+            carried = seg - (t - 1.0);
+        }
+        // The last point can land almost on top of the first.
+        if (points[points.len() - 1] - points[0]).norm() < 0.5 {
+            points.pop();
+        }
+        Self { points }
+    }
 
-        let base_x = offset_x + angle.cos() * radius_x;
-        let base_z = offset_z + angle.sin() * radius_z;
-        let x = (base_x + rng.random_range(-6.0..6.0f32)).clamp(-MAP_HALF + 5.0, MAP_HALF - 5.0);
-        let z = (base_z + rng.random_range(-6.0..6.0f32)).clamp(-MAP_HALF + 5.0, MAP_HALF - 5.0);
+    fn length(&self) -> f32 {
+        self.points.len() as f32
+    }
 
-        if !clear_of_spawn(x, z) { continue; }
+    fn at(&self, s: f32) -> Vector2<f32> {
+        let n = self.points.len();
+        let s = s.rem_euclid(n as f32);
+        let i = s.floor() as usize;
+        let t = s - i as f32;
+        self.points[i % n].lerp(&self.points[(i + 1) % n], t)
+    }
 
-        let tangent_angle = angle + std::f32::consts::FRAC_PI_2;
-        let rot = tangent_angle.to_degrees() + rng.random_range(-15.0..15.0);
-        let color = gate_colors[i % gate_colors.len()];
+    /// Unit direction of travel at `s`.
+    fn direction(&self, s: f32) -> Vector2<f32> {
+        (self.at(s + 1.0) - self.at(s - 1.0)).normalize()
+    }
 
-        // Height variation: some ground, some mid, some high
-        let y = match rng.random_range(0..10) {
-            0..=5 => 0.0,                         // 60% ground level
-            6..=7 => rng.random_range(2.0..4.0),  // 20% mid height
-            8 => rng.random_range(5.0..8.0),       // 10% high (dive target)
-            _ => 0.0,
+    /// Distance from `p` to the nearest point of the line, give or take half
+    /// a metre.
+    fn distance_to(&self, p: Vector2<f32>) -> f32 {
+        self.points.iter().map(|q| (q - p).norm()).fold(f32::INFINITY, f32::min)
+    }
+}
+
+fn catmull_rom(p0: Vector2<f32>, p1: Vector2<f32>, p2: Vector2<f32>, p3: Vector2<f32>, t: f32) -> Vector2<f32> {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    (p1 * 2.0 + (p2 - p0) * t + (p0 * 2.0 - p1 * 5.0 + p2 * 4.0 - p3) * t2 + (p1 * 3.0 - p0 - p2 * 3.0 + p3) * t3) * 0.5
+}
+
+/// A place on the ground and a heading. Local +z points along the heading
+/// and +y up, so a gate built in the frame is flown through along +z.
+#[derive(Clone, Copy)]
+struct Frame {
+    origin: Point3<f32>,
+    yaw_deg: f32,
+    rotation: UnitQuaternion<f32>,
+}
+
+impl Frame {
+    fn new(x: f32, z: f32, yaw_deg: f32) -> Self {
+        Self {
+            origin: Point3::new(x, 0.0, z),
+            yaw_deg,
+            rotation: UnitQuaternion::from_axis_angle(&Vector3::y_axis(), yaw_deg.to_radians()),
+        }
+    }
+
+    /// At `p` on the ground, local +z along `dir`.
+    fn along(p: Vector2<f32>, dir: Vector2<f32>) -> Self {
+        Self::new(p.x, p.y, dir.x.atan2(dir.y).to_degrees())
+    }
+
+    fn point(&self, x: f32, y: f32, z: f32) -> Point3<f32> {
+        self.origin + self.rotation * Vector3::new(x, y, z)
+    }
+}
+
+/// What stands at a gate position on the race line.
+#[derive(Clone, Copy)]
+enum Feature {
+    Gate,
+    Raised,
+    Ladder,
+    Window,
+    Arch,
+    Tunnel,
+}
+
+/// A freestyle spot, built around its own center away from the race line.
+#[derive(Clone, Copy)]
+enum Spot {
+    Bando,
+    Containers,
+    Towers,
+    Arches,
+    Poles,
+    Scaffold,
+    Table,
+    Ramps,
+    Grove,
+}
+
+impl Spot {
+    /// Radius of the ground the spot needs, m.
+    fn radius(self) -> f32 {
+        match self {
+            Spot::Bando => 9.0,
+            Spot::Containers => 11.0,
+            Spot::Towers => 7.0,
+            Spot::Arches => 10.0,
+            Spot::Poles => 9.0,
+            Spot::Scaffold => 4.5,
+            Spot::Table => 6.0,
+            Spot::Ramps => 10.0,
+            Spot::Grove => 9.0,
+        }
+    }
+}
+
+struct Builder {
+    rng: StdRng,
+    palette: [Color; 3],
+    meshes: Vec<Mesh>,
+    /// Centers and radii of the ground already taken by spots.
+    spots: Vec<(Vector2<f32>, f32)>,
+}
+
+impl Builder {
+    // ─── Building blocks, all in a frame's local coordinates ───
+
+    /// A solid box between two corners.
+    fn solid(&mut self, f: &Frame, min: [f32; 3], max: [f32; 3], color: Color) {
+        let center = f.point((min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0, (min[2] + max[2]) / 2.0);
+        let size = Vector3::new(max[0] - min[0], max[1] - min[1], max[2] - min[2]);
+        self.meshes.push(primitives::block(center, size, f.yaw_deg, color));
+    }
+
+    /// A flat concrete patch on the ground, just for looks.
+    fn pad(&mut self, f: &Frame, half_x: f32, half_z: f32) {
+        let center = f.point(0.0, 0.025, 0.0);
+        let size = Vector3::new(half_x * 2.0, 0.05, half_z * 2.0);
+        self.meshes.push(primitives::block(center, size, f.yaw_deg, PAD).no_collision());
+    }
+
+    fn gate(&mut self, f: &Frame, [x, y, z]: [f32; 3], width: f32, height: f32, color: Color) {
+        self.meshes.extend(primitives::gate(f.point(x, y, z), f.yaw_deg, width, height, color));
+    }
+
+    /// A round post standing at (x, y, z).
+    fn post(&mut self, f: &Frame, [x, y, z]: [f32; 3], radius: f32, height: f32, color: Color) {
+        self.meshes.push(primitives::pillar(f.point(x, y, z), radius, height, color));
+    }
+
+    /// A wall with rectangular holes in it. It runs along local x when
+    /// `along_x`, otherwise along z. `thick` is its extent across, `span` its
+    /// extent along and `rise` its bottom and top. Each opening is
+    /// `[along_from, along_to, bottom, top]`.
+    #[allow(clippy::too_many_arguments)]
+    fn wall(
+        &mut self,
+        f: &Frame,
+        along_x: bool,
+        thick: (f32, f32),
+        span: (f32, f32),
+        rise: (f32, f32),
+        openings: &[[f32; 4]],
+        color: Color,
+    ) {
+        let piece = |b: &mut Self, u0: f32, u1: f32, v0: f32, v1: f32| {
+            if along_x {
+                b.solid(f, [u0, v0, thick.0], [u1, v1, thick.1], color);
+            } else {
+                b.solid(f, [thick.0, v0, u0], [thick.1, v1, u1], color);
+            }
         };
-
-        let width = rng.random_range(2.5..4.0);
-        let height = rng.random_range(2.0..3.5);
-
-        meshes.extend(primitives::gate(Point3::new(x, y, z), rot, width, height, color));
-        placed.push((x, z));
-
-        if first_gate.is_none() {
-            first_gate = Some((x, z));
+        let mut openings = openings.to_vec();
+        openings.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut cursor = span.0;
+        for [u0, u1, v0, v1] in openings {
+            if u0 > cursor {
+                piece(self, cursor, u0, rise.0, rise.1);
+            }
+            if v0 > rise.0 {
+                piece(self, u0, u1, rise.0, v0);
+            }
+            if v1 < rise.1 {
+                piece(self, u0, u1, v1, rise.1);
+            }
+            cursor = u1;
         }
-
-        // Support pillars for elevated gates
-        if y > 0.3 {
-            let hw = width / 2.0 + 0.1;
-            let sin_r = rot.to_radians().sin();
-            let cos_r = rot.to_radians().cos();
-            meshes.push(primitives::pillar(
-                Point3::new(x - cos_r * hw, 0.0, z + sin_r * hw), 0.15, y, pal.structure,
-            ));
-            meshes.push(primitives::pillar(
-                Point3::new(x + cos_r * hw, 0.0, z - sin_r * hw), 0.15, y, pal.structure,
-            ));
+        if cursor < span.1 {
+            piece(self, cursor, span.1, rise.0, rise.1);
         }
+    }
 
-        // Gate sequences: occasionally add 1-2 follow-up gates in the same direction
-        if rng.random_bool(0.25) && i < num_gates - 1 {
-            let seq_count = rng.random_range(1..=2);
-            let dx = tangent_angle.cos() * 8.0;
-            let dz = tangent_angle.sin() * 8.0;
-            let seq_sin = rot.to_radians().sin();
-            let seq_cos = rot.to_radians().cos();
-            for s in 1..=seq_count {
-                let sx = (x + dx * s as f32).clamp(-MAP_HALF + 5.0, MAP_HALF - 5.0);
-                let sz = (z + dz * s as f32).clamp(-MAP_HALF + 5.0, MAP_HALF - 5.0);
-                if in_bounds(sx, sz) && clear_of_spawn(sx, sz) {
-                    let seq_y = if y > 0.3 {
-                        (y - s as f32 * 2.0).max(0.0)
-                    } else {
-                        0.0
-                    };
-                    meshes.extend(primitives::gate(
-                        Point3::new(sx, seq_y, sz), rot, width, height, color,
-                    ));
-                    placed.push((sx, sz));
-                    if seq_y > 0.3 {
-                        let hw2 = width / 2.0 + 0.1;
-                        meshes.push(primitives::pillar(
-                            Point3::new(sx - seq_cos * hw2, 0.0, sz + seq_sin * hw2), 0.15, seq_y, pal.structure,
-                        ));
-                        meshes.push(primitives::pillar(
-                            Point3::new(sx + seq_cos * hw2, 0.0, sz - seq_sin * hw2), 0.15, seq_y, pal.structure,
-                        ));
+    fn tree(&mut self, x: f32, z: f32) {
+        let trunk = self.rng.random_range(1.5..2.5);
+        let radius = self.rng.random_range(1.0..1.8);
+        let height = self.rng.random_range(3.0..5.0);
+        let leaves = LEAVES[self.rng.random_range(0..LEAVES.len())];
+        self.meshes.push(primitives::pillar(Point3::new(x, 0.0, z), 0.18, trunk, BARK));
+        // The crown starts a little below the top of the trunk so the two
+        // meet without a seam.
+        self.meshes.push(primitives::cone(Point3::new(x, trunk - 0.3, z), radius, height, leaves));
+    }
+
+    // ─── The race line ───
+
+    /// Gates and features along the line. Returns the path a drone takes
+    /// through them: one point per line point, at the height of the opening
+    /// at each gate and easing between gates.
+    fn track(&mut self, line: &RaceLine) -> Vec<Point3<f32>> {
+        let usable = line.length() - 2.0 * START_STRAIGHT;
+        let count = (usable / GATE_SPACING).floor() as usize + 1;
+        let spacing = usable / (count - 1) as f32;
+
+        let mut bag = Vec::new();
+        let mut heights = vec![(0.0, START_HEIGHT)];
+        for i in 0..count {
+            let s = START_STRAIGHT + i as f32 * spacing;
+            let f = Frame::along(line.at(s), line.direction(s));
+            let color = if i == 0 { self.palette[0] } else { self.palette[1 + i % 2] };
+            let feature = if i == 0 {
+                Feature::Gate
+            } else {
+                if bag.is_empty() {
+                    bag = vec![
+                        Feature::Gate,
+                        Feature::Gate,
+                        Feature::Raised,
+                        Feature::Raised,
+                        Feature::Ladder,
+                        Feature::Window,
+                        Feature::Arch,
+                        Feature::Tunnel,
+                    ];
+                    bag.shuffle(&mut self.rng);
+                }
+                bag.pop().unwrap()
+            };
+            let height = self.feature(&f, feature, color);
+            heights.push((s, height));
+
+            // Slalom poles on the way to the next gate now and then.
+            if i + 1 < count && self.rng.random_bool(0.35) {
+                for k in 1..=3 {
+                    let ps = s + spacing * k as f32 / 4.0;
+                    let pf = Frame::along(line.at(ps), line.direction(ps));
+                    let side = if k % 2 == 0 { 2.4 } else { -2.4 };
+                    self.post(&pf, [side, 0.0, 0.0], 0.1, 2.8, self.palette[k % 3]);
+                }
+            }
+        }
+        heights.push((line.length(), START_HEIGHT));
+
+        (0..line.points.len())
+            .map(|i| {
+                let s = i as f32;
+                let k = heights.iter().rposition(|&(hs, _)| hs <= s).unwrap();
+                let (s0, h0) = heights[k];
+                let (s1, h1) = heights[(k + 1).min(heights.len() - 1)];
+                let t = if s1 > s0 { (s - s0) / (s1 - s0) } else { 0.0 };
+                let ease = t * t * (3.0 - 2.0 * t);
+                let p = line.points[i];
+                Point3::new(p.x, h0 + (h1 - h0) * ease, p.y)
+            })
+            .collect()
+    }
+
+    /// Build one feature on the line. Returns the height the line goes
+    /// through it at.
+    fn feature(&mut self, f: &Frame, feature: Feature, color: Color) -> f32 {
+        let (w, h) = (GATE_WIDTH, GATE_HEIGHT);
+        match feature {
+            Feature::Gate => {
+                self.gate(f, [0.0, 0.0, 0.0], w, h, color);
+                h / 2.0
+            }
+            Feature::Raised => {
+                // A gate up on legs that carry on down from its posts.
+                let y = self.rng.random_range(2.5..5.0);
+                self.gate(f, [0.0, y, 0.0], w, h, color);
+                for x in [-w / 2.0, w / 2.0] {
+                    self.post(f, [x, 0.0, 0.0], 0.1, y, STEEL);
+                }
+                y + h / 2.0
+            }
+            Feature::Ladder => {
+                // A second gate standing on the beam of the first. The line
+                // takes one or the other.
+                let upper_y = h + GATE_BAR / 2.0;
+                let upper_h = 2.2;
+                self.gate(f, [0.0, 0.0, 0.0], w, h, color);
+                self.gate(f, [0.0, upper_y, 0.0], w, upper_h, self.palette[0]);
+                if self.rng.random_bool(0.5) { h / 2.0 } else { upper_y + upper_h / 2.0 }
+            }
+            Feature::Window => {
+                // A wall across the line with a framed window in it.
+                let sill = self.rng.random_range(0.5..2.5);
+                let (half_w, open_h, top, t) = (1.7, 2.8, 6.5, 0.2);
+                self.wall(f, true, (-t, t), (-5.0, 5.0), (0.0, top), &[[-half_w, half_w, sill, sill + open_h]], CONCRETE);
+                self.gate(f, [0.0, sill, 0.0], half_w * 2.0, open_h, color);
+                sill + open_h / 2.0
+            }
+            Feature::Arch => {
+                // Two tall pillars and a beam: fly under, or loop over the top.
+                let top = self.rng.random_range(8.0..11.0);
+                for x in [-2.6, 2.6] {
+                    self.post(f, [x, 0.0, 0.0], 0.35, top - 0.3, color);
+                }
+                self.solid(f, [-3.0, top - 0.8, -0.4], [3.0, top, 0.4], STEEL);
+                self.rng.random_range(1.5..4.0)
+            }
+            Feature::Tunnel => {
+                // Three gates in a row under a roof.
+                for z in [-2.5, 0.0, 2.5] {
+                    self.gate(f, [0.0, 0.0, z], w, h, color);
+                }
+                let half = (w + GATE_BAR) / 2.0;
+                self.solid(f, [-half, h + GATE_BAR / 2.0, -2.6], [half, h + 0.3, 2.6], STEEL);
+                h / 2.0
+            }
+        }
+    }
+
+    // ─── Freestyle spots ───
+
+    /// Find free ground for a spot of `radius` within `range` of (cx, cz).
+    fn find_ground(&mut self, line: &RaceLine, radius: f32, cx: f32, cz: f32, range: f32) -> Option<Vector2<f32>> {
+        let limit = MAP_HALF - radius;
+        for _ in 0..80 {
+            let p = Vector2::new(
+                (cx + self.rng.random_range(-range..range)).clamp(-limit, limit),
+                (cz + self.rng.random_range(-range..range)).clamp(-limit, limit),
+            );
+            let clear_of_line = line.distance_to(p) >= CORRIDOR + radius;
+            let clear_of_spots = self.spots.iter().all(|&(q, r)| (p - q).norm() >= radius + r + SPOT_GAP);
+            if clear_of_line && clear_of_spots {
+                self.spots.push((p, radius));
+                return Some(p);
+            }
+        }
+        None
+    }
+
+    /// Something tall in the middle to steer by.
+    fn landmark(&mut self, line: &RaceLine) {
+        let radius = 6.5;
+        let Some(p) = self.find_ground(line, radius, 0.0, 0.0, 15.0) else { return };
+        let f = Frame::new(p.x, p.y, self.rng.random_range(0.0..90.0));
+        if self.rng.random_bool(0.5) {
+            // Radio mast in red and white bands with two service platforms.
+            self.solid(&f, [-1.5, 0.0, -1.5], [1.5, 1.0, 1.5], DARK_CONCRETE);
+            for k in 0..6 {
+                let color = if k % 2 == 0 { MAST_RED } else { MAST_WHITE };
+                self.post(&f, [0.0, 1.0 + k as f32 * 5.0, 0.0], 0.35, 5.0, color);
+            }
+            for y in [11.0, 21.0] {
+                self.solid(&f, [-1.2, y, -1.2], [1.2, y + 0.25, 1.2], STEEL);
+            }
+        } else {
+            // Water tower: fly between the legs.
+            let leg_top = 14.0;
+            for (x, z) in [(-3.0, -3.0), (3.0, -3.0), (-3.0, 3.0), (3.0, 3.0)] {
+                self.post(&f, [x, 0.0, z], 0.3, leg_top, STEEL);
+            }
+            for z in [-3.0, 3.0] {
+                self.solid(&f, [-3.0, 6.8, z - 0.15], [3.0, 7.1, z + 0.15], STEEL);
+            }
+            for x in [-3.0, 3.0] {
+                self.solid(&f, [x - 0.15, 6.8, -2.85], [x + 0.15, 7.1, 2.85], STEEL);
+            }
+            self.solid(&f, [-4.2, leg_top - 0.3, -4.2], [4.2, leg_top, 4.2], DARK_CONCRETE);
+            self.post(&f, [0.0, leg_top, 0.0], 4.0, 5.0, self.palette[1]);
+            self.meshes.push(primitives::cone(f.point(0.0, leg_top + 5.0, 0.0), 4.3, 2.5, STEEL));
+        }
+    }
+
+    fn freestyle_spots(&mut self, line: &RaceLine) {
+        let mut kinds = vec![
+            Spot::Bando,
+            Spot::Containers,
+            Spot::Towers,
+            Spot::Arches,
+            Spot::Poles,
+            Spot::Scaffold,
+            Spot::Table,
+            Spot::Ramps,
+            Spot::Grove,
+        ];
+        kinds.shuffle(&mut self.rng);
+        for _ in 0..4 {
+            let extra = [Spot::Bando, Spot::Containers, Spot::Grove, Spot::Poles, Spot::Towers];
+            kinds.push(extra[self.rng.random_range(0..extra.len())]);
+        }
+        for kind in kinds {
+            if let Some(p) = self.find_ground(line, kind.radius(), 0.0, 0.0, MAP_HALF) {
+                let f = Frame::new(p.x, p.y, self.rng.random_range(0.0..360.0));
+                self.spot(&f, kind);
+            }
+        }
+    }
+
+    fn spot(&mut self, f: &Frame, kind: Spot) {
+        match kind {
+            Spot::Bando => self.bando(f),
+            Spot::Containers => self.containers(f),
+            Spot::Towers => {
+                // Twin towers with a bridge between them near the top.
+                let top = self.rng.random_range(10.0..16.0);
+                let gap = self.rng.random_range(4.0..7.0);
+                let color = self.palette[self.rng.random_range(0..3)];
+                let x = gap / 2.0 + 1.5;
+                for side in [-x, x] {
+                    self.solid(f, [side - 1.5, 0.0, -1.5], [side + 1.5, top, 1.5], DARK_CONCRETE);
+                }
+                self.solid(f, [-x, top - 2.2, -1.2], [x, top - 1.2, 1.2], color);
+            }
+            Spot::Arches => {
+                let count = self.rng.random_range(2..=4);
+                for k in 0..count {
+                    let x = (k as f32 - (count - 1) as f32 / 2.0) * 6.0;
+                    let top = self.rng.random_range(6.0..10.0);
+                    let color = self.palette[k % 3];
+                    for z in [-2.5, 2.5] {
+                        self.post(f, [x, 0.0, z], 0.35, top - 0.3, color);
                     }
+                    self.solid(f, [x - 0.4, top - 0.8, -2.9], [x + 0.4, top, 2.9], STEEL);
+                }
+            }
+            Spot::Poles => {
+                let mut placed: Vec<(f32, f32)> = Vec::new();
+                for _ in 0..40 {
+                    let (x, z) = (self.rng.random_range(-7.5..7.5), self.rng.random_range(-7.5..7.5));
+                    if x * x + z * z > 7.5 * 7.5 || placed.iter().any(|&(px, pz)| (px - x).hypot(pz - z) < 3.2) {
+                        continue;
+                    }
+                    placed.push((x, z));
+                    let height = self.rng.random_range(4.0..12.0);
+                    let radius = self.rng.random_range(0.25..0.45);
+                    let color = self.palette[self.rng.random_range(0..3)];
+                    self.post(f, [x, 0.0, z], radius, height, color);
+                }
+            }
+            Spot::Scaffold => {
+                // An open frame tower to dive down through.
+                let rings = self.rng.random_range(3..=4);
+                let top = rings as f32 * 4.0;
+                self.pad(f, 3.0, 3.0);
+                for (x, z) in [(-2.0, -2.0), (2.0, -2.0), (-2.0, 2.0), (2.0, 2.0)] {
+                    self.post(f, [x, 0.0, z], 0.15, top, STEEL);
+                }
+                for k in 1..=rings {
+                    let y = k as f32 * 4.0;
+                    let color = if k == rings { self.palette[0] } else { STEEL };
+                    for z in [-2.0, 2.0] {
+                        self.solid(f, [-2.15, y - 0.3, z - 0.12], [2.15, y, z + 0.12], color);
+                    }
+                    for x in [-2.0, 2.0] {
+                        self.solid(f, [x - 0.12, y - 0.3, -1.88], [x + 0.12, y, 1.88], color);
+                    }
+                }
+            }
+            Spot::Table => {
+                // A slab on four legs to fly under.
+                let half_x = self.rng.random_range(3.0..4.0);
+                let half_z = self.rng.random_range(2.0..3.0);
+                let top = self.rng.random_range(3.0..5.0);
+                for (sx, sz) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                    let (x, z) = (sx * (half_x - 0.3), sz * (half_z - 0.3));
+                    self.solid(f, [x - 0.15, 0.0, z - 0.15], [x + 0.15, top - 0.3, z + 0.15], CONCRETE);
+                }
+                let color = self.palette[self.rng.random_range(0..3)];
+                self.solid(f, [-half_x, top - 0.3, -half_z], [half_x, top, half_z], color);
+            }
+            Spot::Ramps => {
+                // Two kickers facing each other across a gap.
+                let color = self.palette[self.rng.random_range(0..3)];
+                for side in [-1.0f32, 1.0] {
+                    let base = f.point(0.0, 0.0, side * 5.5);
+                    let yaw = f.yaw_deg + if side < 0.0 { 180.0 } else { 0.0 };
+                    self.meshes.push(primitives::ramp(base, yaw, 5.0, 7.0, 3.0, color));
+                }
+            }
+            Spot::Grove => {
+                let mut placed: Vec<(f32, f32)> = Vec::new();
+                for _ in 0..30 {
+                    let (x, z) = (self.rng.random_range(-7.0..7.0), self.rng.random_range(-7.0..7.0));
+                    if x * x + z * z > 7.0 * 7.0 || placed.iter().any(|&(px, pz)| (px - x).hypot(pz - z) < 3.5) {
+                        continue;
+                    }
+                    placed.push((x, z));
+                    let p = f.point(x, 0.0, z);
+                    self.tree(p.x, p.z);
                 }
             }
         }
     }
 
-    first_gate
-}
+    /// A gutted concrete building: big door, windows on every side, a hole in
+    /// the floor between storeys and only half a roof.
+    fn bando(&mut self, f: &Frame) {
+        let (hx, hz, t, storey) = (6.0, 4.0, 0.3, 3.5);
+        let floors = self.rng.random_range(1..=2);
+        let top = floors as f32 * storey;
+        self.pad(f, hx + 1.0, hz + 1.0);
 
-// ─── Clusters ───
+        for floor in 0..floors {
+            let y0 = floor as f32 * storey;
+            let y1 = y0 + storey;
+            let window = |u: f32, half: f32| [u - half, u + half, y0 + 1.0, y0 + 2.6];
+            // The long sides run the full length and the short sides fit
+            // between them, so the corners don't overlap.
+            let front: Vec<[f32; 4]> = if floor == 0 {
+                vec![[-1.7, 1.7, y0, y0 + 2.8], window(-4.2, 1.0), window(4.2, 1.0)]
+            } else {
+                vec![window(-3.0, 1.2), window(3.0, 1.2)]
+            };
+            self.wall(f, true, (hz - t, hz), (-hx, hx), (y0, y1), &front, CONCRETE);
+            self.wall(f, true, (-hz, -hz + t), (-hx, hx), (y0, y1), &[window(-2.5, 1.2), window(2.5, 1.2)], CONCRETE);
+            for x in [-hx, hx - t] {
+                self.wall(f, false, (x, x + t), (-hz + t, hz - t), (y0, y1), &[window(0.0, 1.2)], CONCRETE);
+            }
+            // Slabs reach halfway into the walls so they sit on them.
+            let (sx, sz) = (hx - t / 2.0, hz - t / 2.0);
+            if floor + 1 < floors {
+                let (y, hole) = (y1, self.rng.random_range(-3.5..1.0));
+                let (h0, h1) = (hole, hole + 2.4);
+                self.solid(f, [-sx, y - 0.25, -sz], [h0, y, sz], DARK_CONCRETE);
+                self.solid(f, [h1, y - 0.25, -sz], [sx, y, sz], DARK_CONCRETE);
+                self.solid(f, [h0, y - 0.25, -sz], [h1, y, -1.2], DARK_CONCRETE);
+                self.solid(f, [h0, y - 0.25, 1.2], [h1, y, sz], DARK_CONCRETE);
+            }
+        }
+        self.solid(f, [-hx + t / 2.0, top - 0.25, -hz + t / 2.0], [0.0, top, hz - t / 2.0], DARK_CONCRETE);
+    }
 
-fn generate_cluster(rng: &mut impl Rng, pal: &Palette, cx: f32, cz: f32, meshes: &mut Vec<Mesh>) {
-    match rng.random_range(0..13) {
-        0 => {
-            // Pillar forest: weaving territory
-            let n = rng.random_range(4..=7);
-            for _ in 0..n {
-                let x = cx + rng.random_range(-6.0..6.0f32);
-                let z = cz + rng.random_range(-6.0..6.0f32);
-                if !in_bounds(x, z) { continue; }
-                let h = rng.random_range(5.0..14.0);
-                meshes.push(primitives::pillar(Point3::new(x, 0.0, z), rng.random_range(0.3..0.7), h, pal.pick(rng)));
+    /// Shipping containers in rows with lanes between them, some stacked two
+    /// high.
+    fn containers(&mut self, f: &Frame) {
+        let (len, high, deep) = (6.1, 2.6, 2.45);
+        let rows = self.rng.random_range(2..=3);
+        let lane = 3.5;
+        self.pad(f, 8.0, 7.5);
+        for r in 0..rows {
+            let z = (r as f32 - (rows - 1) as f32 / 2.0) * (deep + lane);
+            let per_row = self.rng.random_range(1..=2);
+            let slot = 2.8;
+            for c in 0..per_row {
+                let x = (c as f32 - (per_row - 1) as f32 / 2.0) * (len + slot);
+                let color = CONTAINERS[self.rng.random_range(0..CONTAINERS.len())];
+                self.solid(f, [x - len / 2.0, 0.0, z - deep / 2.0], [x + len / 2.0, high, z + deep / 2.0], color);
+                if self.rng.random_bool(0.35) {
+                    let color = CONTAINERS[self.rng.random_range(0..CONTAINERS.len())];
+                    self.solid(f, [x - len / 2.0, high, z - deep / 2.0], [x + len / 2.0, high * 2.0, z + deep / 2.0], color);
+                }
             }
         }
-        1 => {
-            // Multi-level bando with gates at different heights on different sides
-            let rot = rng.random_range(0.0..180.0f32);
-            meshes.push(primitives::cube(Point3::new(cx, 3.0, cz), 6.0, pal.structure));
-            meshes.push(primitives::cube(Point3::new(cx, 9.0, cz), 6.0, pal.dark));
-            // Low gate
-            meshes.extend(primitives::gate(Point3::new(cx, 0.0, cz + 3.0), rot, 3.5, 4.0, pal.primary));
-            // High gate on opposite side
-            meshes.extend(primitives::gate(Point3::new(cx, 5.0, cz - 3.0), rot + 180.0, 3.5, 3.0, pal.accent));
-            // Side gate at mid height
-            meshes.extend(primitives::gate(Point3::new(cx + 3.0, 2.5, cz), rot + 90.0, 3.0, 3.0, pal.secondary));
-        }
-        2 => {
-            // Twin towers with bridge: split-S territory
-            let color = pal.pick(rng);
-            let h = rng.random_range(8.0..16.0);
-            let gap = rng.random_range(4.0..7.0);
-            meshes.push(primitives::pillar(Point3::new(cx - gap, 0.0, cz), 0.7, h, color));
-            meshes.push(primitives::pillar(Point3::new(cx + gap, 0.0, cz), 0.7, h, color));
-            meshes.push(primitives::wall(Point3::new(cx, h - 2.0, cz), 0.0, gap * 2.0 + 1.0, 1.5, 0.5, color));
-            meshes.extend(primitives::gate(Point3::new(cx, 0.0, cz), 0.0, gap * 1.5, 3.0, pal.accent));
-        }
-        4 => {
-            // Ramp pair: matty flip playground
-            let color = pal.pick(rng);
-            let rot = rng.random_range(0.0..360.0f32);
-            meshes.push(primitives::ramp(Point3::new(cx - 4.0, 0.0, cz), rot, 5.0, 7.0, 4.0, color));
-            meshes.push(primitives::ramp(Point3::new(cx + 4.0, 0.0, cz), rot + 180.0, 5.0, 7.0, 4.0, color));
-            meshes.extend(primitives::gate(Point3::new(cx, 0.0, cz), rot + 90.0, 3.0, 3.0, pal.accent));
-        }
-        5 => {
-            // Archway row: power loop targets
-            let rot = rng.random_range(0.0..180.0f32);
-            let count = rng.random_range(2..=4);
-            let sin_r = rot.to_radians().sin();
-            let cos_r = rot.to_radians().cos();
-            for i in 0..count {
-                let offset = (i as f32 - (count - 1) as f32 / 2.0) * 7.0;
-                let ax = cx + cos_r * offset;
-                let az = cz + sin_r * offset;
-                if !in_bounds(ax, az) { continue; }
-                let h = rng.random_range(6.0..10.0);
-                let color = pal.pick(rng);
-                // Pillars offset perpendicular to row direction
-                meshes.push(primitives::pillar(Point3::new(ax - sin_r * 2.5, 0.0, az + cos_r * 2.5), 0.4, h, color));
-                meshes.push(primitives::pillar(Point3::new(ax + sin_r * 2.5, 0.0, az - cos_r * 2.5), 0.4, h, color));
-                // Beam spans between pillars: wall X must align with pillar offset direction
-                meshes.push(primitives::wall(Point3::new(ax, h - 0.5, az), 90.0 - rot, 5.5, 1.0, 0.4, color));
+    }
+
+    /// A loose ring of trees around the edge of the map.
+    fn tree_line(&mut self) {
+        let mut along = -94.0;
+        while along < 94.0 {
+            for side in 0..4 {
+                let edge = self.rng.random_range(90.0..96.0);
+                let jitter = self.rng.random_range(-2.0..2.0);
+                let a = along + jitter;
+                let (x, z) = match side {
+                    0 => (a, -edge),
+                    1 => (a, edge),
+                    2 => (-edge, a),
+                    _ => (edge, a),
+                };
+                self.tree(x, z);
             }
-        }
-        6 => {
-            // Stacked gates: two heights at same position
-            let rot = rng.random_range(0.0..360.0f32);
-            // Low gate
-            meshes.extend(primitives::gate(Point3::new(cx, 0.0, cz), rot, 3.5, 2.5, pal.primary));
-            // High gate
-            let high_y = rng.random_range(5.0..8.0);
-            meshes.extend(primitives::gate(Point3::new(cx, high_y, cz), rot, 3.5, 2.5, pal.secondary));
-            // Support pillars for high gate
-            let hw = 2.0;
-            let sin_r = rot.to_radians().sin();
-            let cos_r = rot.to_radians().cos();
-            meshes.push(primitives::pillar(Point3::new(cx - cos_r * hw, 0.0, cz + sin_r * hw), 0.2, high_y, pal.structure));
-            meshes.push(primitives::pillar(Point3::new(cx + cos_r * hw, 0.0, cz - sin_r * hw), 0.2, high_y, pal.structure));
-        }
-        7 => {
-            // Cube canyon: two tall cubes with a flyable gap between them
-            let h = rng.random_range(6.0..12.0);
-            let gap = rng.random_range(3.0..5.0);
-            let size = rng.random_range(4.0..6.0);
-            meshes.push(primitives::cube(Point3::new(cx - gap / 2.0 - size / 2.0, h / 2.0, cz), size, pal.pick(rng)));
-            meshes.push(primitives::cube(Point3::new(cx + gap / 2.0 + size / 2.0, h / 2.0, cz), size, pal.pick(rng)));
-            meshes.extend(primitives::gate(Point3::new(cx, 0.0, cz), 90.0, gap, h - 1.0, pal.accent));
-        }
-        8 => {
-            // Cube bridge: two tall cubes with a cube spanning the top
-            let h = rng.random_range(6.0..10.0);
-            let gap = rng.random_range(4.0..6.0);
-            let pillar_size = rng.random_range(3.0..4.0);
-            let color = pal.pick(rng);
-            // Two pillars
-            meshes.push(primitives::cube(Point3::new(cx - gap / 2.0 - pillar_size / 2.0, h / 2.0, cz), pillar_size, color));
-            meshes.push(primitives::cube(Point3::new(cx + gap / 2.0 + pillar_size / 2.0, h / 2.0, cz), pillar_size, color));
-            // Bridge beam on top (spans between the two cubes)
-            meshes.push(primitives::cube(Point3::new(cx, h + 0.75, cz), gap + pillar_size, pal.secondary));
-            meshes.extend(primitives::gate(Point3::new(cx, 0.0, cz), 90.0, gap, h - 0.5, pal.accent));
-        }
-        9 => {
-            // Pillar ring: circle of pillars to weave through
-            let count = rng.random_range(6..=8);
-            let radius = rng.random_range(5.0..8.0);
-            let h = rng.random_range(5.0..10.0);
-            for i in 0..count {
-                let angle = (i as f32 / count as f32) * std::f32::consts::TAU;
-                let px = cx + angle.cos() * radius;
-                let pz = cz + angle.sin() * radius;
-                if !in_bounds(px, pz) { continue; }
-                meshes.push(primitives::pillar(Point3::new(px, 0.0, pz), 0.4, h, pal.pick(rng)));
-            }
-            // Gate in the center
-            meshes.extend(primitives::gate(Point3::new(cx, 0.0, cz), rng.random_range(0.0..360.0f32), 3.5, 3.0, pal.accent));
-        }
-        10 => {
-            // Pyramid: stack of 3 decreasing cubes
-            meshes.push(primitives::cube(Point3::new(cx, 2.5, cz), 5.0, pal.structure));
-            meshes.push(primitives::cube(Point3::new(cx, 6.5, cz), 3.5, pal.dark));
-            meshes.push(primitives::cube(Point3::new(cx, 9.5, cz), 2.0, pal.primary));
-        }
-        11 => {
-            // Elevated platform: cube on 4 pillar legs, fly underneath
-            let h = rng.random_range(4.0..7.0);
-            let platform_size = rng.random_range(5.0..8.0);
-            let half = platform_size / 2.0 - 0.5;
-            let color = pal.pick(rng);
-            // Four legs
-            meshes.push(primitives::pillar(Point3::new(cx - half, 0.0, cz - half), 0.3, h, color));
-            meshes.push(primitives::pillar(Point3::new(cx + half, 0.0, cz - half), 0.3, h, color));
-            meshes.push(primitives::pillar(Point3::new(cx - half, 0.0, cz + half), 0.3, h, color));
-            meshes.push(primitives::pillar(Point3::new(cx + half, 0.0, cz + half), 0.3, h, color));
-            // Platform on top
-            meshes.push(primitives::cube(Point3::new(cx, h + 1.0, cz), platform_size, pal.secondary));
-        }
-        _ => {
-            // Pillar slalom: tight alternating left-right pillars
-            let count = rng.random_range(4..=6);
-            let spacing = rng.random_range(4.0..6.0);
-            let offset = rng.random_range(2.0..3.5);
-            let h = rng.random_range(5.0..10.0);
-            for i in 0..count {
-                let pz = cz + (i as f32 - count as f32 / 2.0) * spacing;
-                let px = cx + if i % 2 == 0 { -offset } else { offset };
-                if !in_bounds(px, pz) { continue; }
-                meshes.push(primitives::pillar(Point3::new(px, 0.0, pz), 0.5, h, pal.pick(rng)));
-            }
+            along += 9.0;
         }
     }
 }
 
-// ─── Scattered objects ───
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::mesh::Collider;
+    use rapier3d::parry::query;
+    use rapier3d::parry::shape::{Ball, SharedShape};
+    use rapier3d::prelude::{Pose, Vector};
 
-fn generate_scattered(rng: &mut impl Rng, pal: &Palette, x: f32, z: f32, meshes: &mut Vec<Mesh>) {
-    match rng.random_range(0..7) {
-        0 => {
-            // Tall pillar: power loop target
-            let h = rng.random_range(5.0..14.0);
-            meshes.push(primitives::pillar(Point3::new(x, 0.0, z), rng.random_range(0.3..0.8), h, pal.pick(rng)));
+    struct Solid {
+        shape: SharedShape,
+        min: Point3<f32>,
+        max: Point3<f32>,
+    }
+
+    fn solids(colliders: &[Collider]) -> Vec<Solid> {
+        colliders
+            .iter()
+            .map(|c| {
+                let points: Vec<Vector> = c.points.iter().map(|p| Vector::new(p.x, p.y, p.z)).collect();
+                let mut min = Point3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+                let mut max = Point3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+                for p in &c.points {
+                    min = min.inf(p);
+                    max = max.sup(p);
+                }
+                Solid { shape: SharedShape::convex_hull(&points).unwrap(), min, max }
+            })
+            .collect()
+    }
+
+    fn near(a: &Solid, p: &Point3<f32>, margin: f32) -> bool {
+        (0..3).all(|i| p[i] >= a.min[i] - margin && p[i] <= a.max[i] + margin)
+    }
+
+    fn boxes_near(a: &Solid, b: &Solid, margin: f32) -> bool {
+        (0..3).all(|i| a.min[i] <= b.max[i] + margin && b.min[i] <= a.max[i] + margin)
+    }
+
+    #[test]
+    fn same_map_number_same_course() {
+        let a = course(1234);
+        let b = course(1234);
+        assert_eq!(a.meshes.len(), b.meshes.len());
+        let centers = |s: &Scene| s.meshes.iter().map(|m| m.world_bounds_center()).collect::<Vec<_>>();
+        assert_eq!(centers(&a), centers(&b));
+        assert_ne!(centers(&a), centers(&course(1235)));
+    }
+
+    #[test]
+    fn race_line_is_clear_all_the_way_round() {
+        // A ball 1.8 m across, much bigger than a 5 inch, fits along the
+        // whole line, through every gate, window and tunnel.
+        let ball = Ball::new(0.9);
+        for seed in 0..25 {
+            let scene = course(seed);
+            let solids = solids(&scene.colliders);
+            for p in &scene.race_line {
+                assert!(p.y >= 0.9, "map {seed}: line too low at {p:?}");
+                for s in solids.iter().filter(|s| near(s, p, 0.9)) {
+                    let at = Pose::from_translation(Vector::new(p.x, p.y, p.z));
+                    let hit = query::intersection_test(&at, &ball, &Pose::IDENTITY, s.shape.as_ref()).unwrap().intersecting;
+                    assert!(!hit, "map {seed}: something on the line at {p:?}");
+                }
+            }
         }
-        1 => {
-            // Cube obstacle
-            let size = rng.random_range(2.0..5.0);
-            meshes.push(primitives::cube(Point3::new(x, size / 2.0, z), size, pal.pick(rng)));
+    }
+
+    #[test]
+    fn nothing_floats() {
+        // Everything stands on the ground or touches something else.
+        for seed in 0..25 {
+            let scene = course(seed);
+            let solids = solids(&scene.colliders);
+            for (i, a) in solids.iter().enumerate() {
+                assert!(a.min.y > -0.01, "map {seed}: below ground at {:?}", a.min);
+                if a.min.y < 0.01 {
+                    continue;
+                }
+                let held = solids.iter().enumerate().any(|(j, b)| {
+                    j != i
+                        && boxes_near(a, b, 0.02)
+                        && query::distance(&Pose::IDENTITY, a.shape.as_ref(), &Pose::IDENTITY, b.shape.as_ref())
+                            .unwrap()
+                            .distance
+                            < 0.01
+                });
+                assert!(held, "map {seed}: floating at {:?}..{:?}", a.min, a.max);
+            }
         }
-        2 => {
-            // Standalone gate
-            let rot = rng.random_range(0.0..360.0f32);
-            meshes.extend(primitives::gate(Point3::new(x, 0.0, z), rot, rng.random_range(2.5..4.0), rng.random_range(2.0..3.5), pal.pick(rng)));
+    }
+
+    #[test]
+    fn everything_fits_on_the_ground() {
+        for seed in 0..25 {
+            let scene = course(seed);
+            for c in &scene.colliders {
+                for p in &c.points {
+                    assert!(p.x.abs() < 100.0 && p.z.abs() < 100.0, "map {seed}: off the ground at {p:?}");
+                }
+            }
         }
-        3 => {
-            // Elevated gate: dive target
-            let h = rng.random_range(4.0..8.0);
-            let rot = rng.random_range(0.0..360.0f32);
-            meshes.extend(primitives::gate(Point3::new(x, h, z), rot, 3.0, 2.5, pal.accent));
-            let hw = 1.8;
-            let sin_r = rot.to_radians().sin();
-            let cos_r = rot.to_radians().cos();
-            meshes.push(primitives::pillar(Point3::new(x - cos_r * hw, 0.0, z + sin_r * hw), 0.15, h, pal.structure));
-            meshes.push(primitives::pillar(Point3::new(x + cos_r * hw, 0.0, z - sin_r * hw), 0.15, h, pal.structure));
-        }
-        5 => {
-            // Split cube: two cubes with a vertical gap + gate
-            let h = rng.random_range(4.0..8.0);
-            let gap = rng.random_range(3.0..4.5);
-            let size = rng.random_range(3.0..5.0);
-            meshes.push(primitives::cube(Point3::new(x - gap / 2.0 - size / 2.0, h / 2.0, z), size, pal.pick(rng)));
-            meshes.push(primitives::cube(Point3::new(x + gap / 2.0 + size / 2.0, h / 2.0, z), size, pal.pick(rng)));
-            meshes.extend(primitives::gate(Point3::new(x, 0.0, z), 90.0, gap, h - 0.5, pal.accent));
-        }
-        _ => {
-            // Archway: single power loop target
-            let h = rng.random_range(6.0..10.0);
-            let rot = rng.random_range(0.0..360.0f32);
-            let sin_r = rot.to_radians().sin();
-            let cos_r = rot.to_radians().cos();
-            let color = pal.pick(rng);
-            meshes.push(primitives::pillar(Point3::new(x - sin_r * 2.5, 0.0, z + cos_r * 2.5), 0.4, h, color));
-            meshes.push(primitives::pillar(Point3::new(x + sin_r * 2.5, 0.0, z - cos_r * 2.5), 0.4, h, color));
-            // Beam spans between pillars
-            meshes.push(primitives::wall(Point3::new(x, h - 0.5, z), 90.0 - rot, 5.5, 1.0, 0.4, color));
+    }
+
+    #[test]
+    fn spawn_faces_along_the_line() {
+        for seed in 0..25 {
+            let scene = course(seed);
+            let forward = scene.spawn_orientation * -Vector3::z();
+            let ahead = scene.race_line[1] - scene.race_line[scene.race_line.len() - 1];
+            let ahead = Vector3::new(ahead.x, 0.0, ahead.z).normalize();
+            assert!(forward.dot(&ahead) > 0.99, "map {seed}");
+            assert!(forward.y.abs() < 1e-5);
         }
     }
 }

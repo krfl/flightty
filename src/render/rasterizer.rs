@@ -177,6 +177,31 @@ fn to_screen(v: &ClipVertex, sw: f32, sh: f32) -> (f32, f32, f32) {
     (sx, sy, sz)
 }
 
+/// Sky color at the top of the screen. It fades to `FOG_COLOR` at the bottom.
+const ZENITH_COLOR: Color = Color::new(15, 20, 60);
+
+/// Draw the sky and every visible mesh as seen through `view_proj` from
+/// `camera_pos`. `scratch` and `order` are reusable buffers.
+pub fn render_scene(
+    fb: &mut Framebuffer,
+    meshes: &[Mesh],
+    view_proj: &Matrix4<f32>,
+    camera_pos: &Point3<f32>,
+    scratch: &mut Vec<Vector4<f32>>,
+    order: &mut Vec<(f32, usize)>,
+) {
+    // The frustum planes are the same for every mesh, so work them out once
+    // here.
+    let planes = frustum_planes(view_proj);
+    fb.clear_gradient(ZENITH_COLOR, FOG_COLOR);
+    // Near meshes first so the ground and far objects behind them mostly fail
+    // the depth test instead of being shaded and then overwritten.
+    visible_meshes_front_to_back(meshes, camera_pos, &planes, order);
+    for &(_, i) in order.iter() {
+        rasterize_mesh(fb, &meshes[i], view_proj, camera_pos, &planes, scratch);
+    }
+}
+
 /// Sort visible meshes front to back so near geometry lands first and most of
 /// the pixels behind it fail the depth test instead of being shaded twice.
 /// `order` is a reusable buffer of (distance squared, mesh index).
@@ -357,7 +382,7 @@ mod tests {
     /// the front faces and change (or blank) the image.
     #[test]
     fn backface_culling_preserves_closed_mesh_image() {
-        let make = || primitives::cube(Point3::new(0.0, 0.0, -5.0), 2.0, Color::new(200, 80, 40));
+        let make = || primitives::block(Point3::new(0.0, 0.0, -5.0), Vector3::new(2.0, 2.0, 2.0), 0.0, Color::new(200, 80, 40));
 
         let mut culled = make();
         assert!(culled.cull_backfaces, "cube primitive should opt into culling");

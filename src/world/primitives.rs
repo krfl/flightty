@@ -57,55 +57,8 @@ pub fn ground_plane(size: f32, divisions: u32, tiles_per_side: u32) -> Vec<Mesh>
     tiles
 }
 
-/// Generate a colored cube.
-pub fn cube(center: Point3<f32>, size: f32, color: Color) -> Mesh {
-    let h = size / 2.0;
-
-    // 8 vertices of the cube
-    let positions = [
-        Point3::new(-h, -h, -h), // 0: left-bottom-back
-        Point3::new( h, -h, -h), // 1: right-bottom-back
-        Point3::new( h,  h, -h), // 2: right-top-back
-        Point3::new(-h,  h, -h), // 3: left-top-back
-        Point3::new(-h, -h,  h), // 4: left-bottom-front
-        Point3::new( h, -h,  h), // 5: right-bottom-front
-        Point3::new( h,  h,  h), // 6: right-top-front
-        Point3::new(-h,  h,  h), // 7: left-top-front
-    ];
-
-    let vertices: Vec<Vertex> = positions
-        .iter()
-        .map(|&position| Vertex { position, color })
-        .collect();
-
-    // 12 triangles (2 per face), winding order for outward-facing normals
-    let indices = vec![
-        // Front (+Z)
-        [4, 5, 6], [4, 6, 7],
-        // Back (-Z)
-        [1, 0, 3], [1, 3, 2],
-        // Right (+X)
-        [5, 1, 2], [5, 2, 6],
-        // Left (-X)
-        [0, 4, 7], [0, 7, 3],
-        // Top (+Y)
-        [7, 6, 2], [7, 2, 3],
-        // Bottom (-Y)
-        [0, 1, 5], [0, 5, 4],
-    ];
-
-    let transform = Isometry3::from_parts(
-        Translation3::from(center.coords),
-        UnitQuaternion::identity(),
-    );
-
-    Mesh::new(vertices, indices)
-        .with_transform(transform)
-        .with_backface_culling()
-}
-
 /// Generate a racing gate as 3 separate meshes (left post, right post, top beam).
-/// Each part has its own AABB collider so the opening is flyable.
+/// Each part is its own collider so the opening is flyable.
 pub fn gate(position: Point3<f32>, rotation_y_deg: f32, width: f32, height: f32, color: Color) -> Vec<Mesh> {
     let thickness = 0.15;
     let post_width = 0.15;
@@ -156,6 +109,43 @@ fn make_box(cx: f32, cy: f32, cz: f32, sx: f32, sy: f32, sz: f32, color: Color) 
     Mesh::new(vertices, indices).with_backface_culling()
 }
 
+/// A box of any size centered on `center` and turned `rotation_y_deg` about
+/// the vertical axis.
+pub fn block(center: Point3<f32>, size: Vector3<f32>, rotation_y_deg: f32, color: Color) -> Mesh {
+    let transform = Isometry3::from_parts(
+        Translation3::from(center.coords),
+        UnitQuaternion::from_axis_angle(&Vector3::y_axis(), rotation_y_deg.to_radians()),
+    );
+    make_box(0.0, 0.0, 0.0, size.x, size.y, size.z, color).with_transform(transform)
+}
+
+/// An eight sided cone standing on `base`, for tree crowns.
+pub fn cone(base: Point3<f32>, radius: f32, height: f32, color: Color) -> Mesh {
+    let segments = 8;
+    let mut vertices = Vec::with_capacity(segments + 2);
+    for i in 0..segments {
+        let angle = (i as f32 / segments as f32) * std::f32::consts::TAU;
+        vertices.push(Vertex {
+            position: Point3::new(angle.cos() * radius, 0.0, angle.sin() * radius),
+            color,
+        });
+    }
+    let tip = segments as u32;
+    vertices.push(Vertex { position: Point3::new(0.0, height, 0.0), color });
+    let bottom = tip + 1;
+    vertices.push(Vertex { position: Point3::origin(), color });
+
+    let mut indices = Vec::with_capacity(segments * 2);
+    for i in 0..segments as u32 {
+        let next = (i + 1) % segments as u32;
+        indices.push([i, tip, next]);
+        indices.push([i, next, bottom]);
+    }
+    let transform = Isometry3::from_parts(Translation3::from(base.coords), UnitQuaternion::identity());
+    // Wound outward like the boxes. Culling is left off for now.
+    Mesh::new(vertices, indices).with_transform(transform)
+}
+
 /// Generate a tall pillar (for power loops and dives).
 pub fn pillar(position: Point3<f32>, radius: f32, height: f32, color: Color) -> Mesh {
     let segments = 8;
@@ -196,31 +186,7 @@ pub fn pillar(position: Point3<f32>, radius: f32, height: f32, color: Color) -> 
     Mesh::new(vertices, indices).with_transform(transform)
 }
 
-/// Generate a wall for gaps and splits.
-pub fn wall(position: Point3<f32>, rotation_y_deg: f32, width: f32, height: f32, thickness: f32, color: Color) -> Mesh {
-    let hx = width / 2.0;
-    let hz = thickness / 2.0;
-    let positions = [
-        Point3::new(-hx, 0.0, -hz), Point3::new( hx, 0.0, -hz),
-        Point3::new( hx, height, -hz), Point3::new(-hx, height, -hz),
-        Point3::new(-hx, 0.0,  hz), Point3::new( hx, 0.0,  hz),
-        Point3::new( hx, height,  hz), Point3::new(-hx, height,  hz),
-    ];
-    let vertices: Vec<Vertex> = positions.iter().map(|&position| Vertex { position, color }).collect();
-    let indices = vec![
-        [4,5,6],[4,6,7], [1,0,3],[1,3,2], [5,1,2],[5,2,6],
-        [0,4,7],[0,7,3], [7,6,2],[7,2,3], [0,1,5],[0,5,4],
-    ];
-    let transform = Isometry3::from_parts(
-        Translation3::from(position.coords),
-        UnitQuaternion::from_axis_angle(&Vector3::y_axis(), rotation_y_deg.to_radians()),
-    );
-    Mesh::new(vertices, indices)
-        .with_transform(transform)
-        .with_backface_culling()
-}
-
-/// Generate a ramp for proximity flying (no collision, since AABB can't represent slopes).
+/// Generate a ramp for proximity flying and jumps.
 pub fn ramp(position: Point3<f32>, rotation_y_deg: f32, width: f32, length: f32, height: f32, color: Color) -> Mesh {
     let hw = width / 2.0;
     let hl = length / 2.0;
@@ -240,5 +206,5 @@ pub fn ramp(position: Point3<f32>, rotation_y_deg: f32, width: f32, length: f32,
         Translation3::from(position.coords),
         UnitQuaternion::from_axis_angle(&Vector3::y_axis(), rotation_y_deg.to_radians()),
     );
-    Mesh::new(vertices, indices).with_transform(transform).no_collision()
+    Mesh::new(vertices, indices).with_transform(transform)
 }

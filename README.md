@@ -15,8 +15,8 @@ A physics-based FPV drone simulator that runs in the terminal. Written in Rust.
 - **Radio controller support**: plug in a RadioMaster TX16S/TX15 or any USB gamepad (PS5, Xbox) via `gilrs`
 - **Per-controller axis profiles**: axis mappings saved per controller name, auto-loaded on connect
 - **Keyboard controls**: smoothed analog-style input from binary keys
-- **Procedural courses**: randomly generated each time you play, with gates, pillars, walls, ramps, and obstacle clusters
-- **Collision detection**: AABB-based obstacle collision, slow contact bounces and tumbles, fast contact crashes (gates are fly-through)
+- **Procedural courses**: every map has a number and the same number always builds the same map. A race line loops round it with gates, raised gates, ladders, a window in a wall, arches and a tunnel, all facing along the line. Freestyle spots sit on their own ground beside it: a gutted building, shipping containers, twin towers, a scaffold to dive, a table to fly under, kickers, poles and trees
+- **Collision detection**: the drone hits the real shape of everything on the course, turned the way it is drawn. Slow contact bounces and tumbles, fast contact crashes
 - **Bitmap HUD**: throttle, altitude, speed, flight timer, and render mode rendered as pixels into the framebuffer
 - **Sky gradient and fog**: horizon-to-zenith sky gradient with distance-based fog
 - **Music**: embedded MP3 soundtrack with mute toggle

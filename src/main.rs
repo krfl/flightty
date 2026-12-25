@@ -44,7 +44,7 @@ fn main() -> io::Result<()> {
     terminal.clear()?;
 
     // Create app (starts in menu state with a default scene)
-    let scene = world::scene::test_course();
+    let scene = world::procedural::random_course();
     let mut app = app::App::new(scene, kitty_supported);
     // Clean up kitty images on exit
     let _ = render::terminal::cleanup_kitty();

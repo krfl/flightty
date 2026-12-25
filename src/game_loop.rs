@@ -270,35 +270,14 @@ fn run_flying_frame(app: &mut App, accumulator: &mut f32) {
     let view = camera::fpv_view_matrix(&app.drone, &app.config);
     let aspect = app.framebuffer.width as f32 / app.framebuffer.height as f32;
     let proj = camera::projection_matrix(app.config.camera_hfov_deg, aspect);
-    let view_proj = proj * view;
-
-    // Frustum planes and camera position are constant across the scene, so
-    // compute them once here rather than per mesh / per triangle.
-    let planes = rasterizer::frustum_planes(&view_proj);
-    let cam_pos = app.drone.position;
-
-    let zenith = Color::new(15, 20, 60);
-    let horizon = crate::render::rasterizer::FOG_COLOR;
-    app.framebuffer.clear_gradient(zenith, horizon);
-
-    // Near meshes first so the ground and far objects behind them mostly fail
-    // the depth test instead of being shaded and then overwritten.
-    rasterizer::visible_meshes_front_to_back(
+    rasterizer::render_scene(
+        &mut app.framebuffer,
         &app.scene.meshes,
-        &cam_pos,
-        &planes,
+        &(proj * view),
+        &app.drone.position,
+        &mut app.raster_verts,
         &mut app.draw_order,
     );
-    for &(_, i) in &app.draw_order {
-        rasterizer::rasterize_mesh(
-            &mut app.framebuffer,
-            &app.scene.meshes[i],
-            &view_proj,
-            &cam_pos,
-            &planes,
-            &mut app.raster_verts,
-        );
-    }
 
     // Pixel HUD
     let drone_label = app.drone_label();

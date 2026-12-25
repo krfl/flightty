@@ -25,11 +25,29 @@ pub struct TriRender {
     pub centroid: Point3<f32>,
 }
 
-/// Axis-aligned bounding box.
-#[derive(Clone, Copy)]
-pub struct Aabb {
-    pub min: Point3<f32>,
-    pub max: Point3<f32>,
+/// Something solid the drone can hit, given as the corners of a convex shape
+/// in world space. Every collidable mesh is convex (boxes, pillars, cones and
+/// ramps), so the hull of its vertices is its exact shape, turned the same way
+/// as what is drawn.
+#[derive(Clone)]
+pub struct Collider {
+    pub points: Vec<Point3<f32>>,
+}
+
+impl Collider {
+    /// An upright box between two corners.
+    #[cfg(test)]
+    pub fn upright_box(min: Point3<f32>, max: Point3<f32>) -> Self {
+        let mut points = Vec::with_capacity(8);
+        for &x in &[min.x, max.x] {
+            for &y in &[min.y, max.y] {
+                for &z in &[min.z, max.z] {
+                    points.push(Point3::new(x, y, z));
+                }
+            }
+        }
+        Self { points }
+    }
 }
 
 pub struct Mesh {
@@ -38,10 +56,12 @@ pub struct Mesh {
     pub transform: Isometry3<f32>,
     /// Bounding sphere in local space: (center, radius)
     pub bounds: (Point3<f32>, f32),
-    /// Whether this mesh should be used for collision detection
+    /// Whether the drone can hit this mesh. A collidable mesh must be convex,
+    /// see `Collider`.
     pub collidable: bool,
     /// Whether back-facing triangles can be culled. Safe only for closed meshes
-    /// with consistent outward-facing winding (cubes, walls, gates, pillars);
+    /// with consistent outward-facing winding (boxes, which gates and blocks
+    /// are built from);
     /// left off for open surfaces like the ground and ramps.
     pub cull_backfaces: bool,
     /// Per-triangle render data, baked once (see `rasterizer::bake_mesh`).
@@ -88,22 +108,11 @@ impl Mesh {
         self.bounds.1
     }
 
-    /// Compute world-space AABB for collision.
-    pub fn world_aabb(&self) -> Aabb {
-        let mut min = Point3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
-        let mut max = Point3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
-
-        for v in &self.vertices {
-            let wp = self.transform * v.position;
-            min.x = min.x.min(wp.x);
-            min.y = min.y.min(wp.y);
-            min.z = min.z.min(wp.z);
-            max.x = max.x.max(wp.x);
-            max.y = max.y.max(wp.y);
-            max.z = max.z.max(wp.z);
+    /// The mesh's vertices in world space, as a collider.
+    pub fn world_collider(&self) -> Collider {
+        Collider {
+            points: self.vertices.iter().map(|v| self.transform * v.position).collect(),
         }
-
-        Aabb { min, max }
     }
 }
 
