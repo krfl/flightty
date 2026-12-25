@@ -1,3 +1,3 @@
 pub mod hud;
 pub mod menu;
-pub mod axis_mapping;
+pub mod controller_setup;

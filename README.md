@@ -13,7 +13,7 @@ A physics-based FPV drone simulator that runs in the terminal. Written in Rust.
 - **Two render modes**: HalfBlock (unicode characters, works everywhere) and Kitty Graphics Protocol (real pixels, double-buffered)
 - **Auto-detection**: asks the terminal at startup whether it supports Kitty graphics and uses it if so
 - **Radio controller support**: plug in a RadioMaster TX16S/TX15 or any USB gamepad (PS5, Xbox) via `gilrs`
-- **Per-controller axis profiles**: axis mappings saved per controller name, auto-loaded on connect
+- **Controller setup**: a wizard asks you to move one stick at a time, finds the channel and its direction on its own and shows both sticks live while you check the result. Mappings are saved per controller name and loaded on connect
 - **Keyboard controls**: smoothed analog-style input from binary keys
 - **Procedural courses**: every map has a number and the same number always builds the same map. A race line loops round it with gates, raised gates, ladders, a window in a wall, arches and a tunnel, all facing along the line. Freestyle spots sit on their own ground beside it: a gutted building, shipping containers, twin towers, a scaffold to dive, a table to fly under, kickers, poles and trees
 - **Collision detection**: the drone hits the real shape of everything on the course, turned the way it is drawn. Slow contact bounces and tumbles, fast contact crashes
@@ -47,7 +47,7 @@ Plug in via USB. Default Mode 2 mapping:
 - Left stick Y = throttle, X = yaw
 - Right stick Y = pitch, X = roll
 
-Axes can be remapped and inverted via the Axis Mapping screen in the menu. Mappings are saved per controller.
+If the sticks don't match, run Controller Setup from the menu. It asks for throttle, yaw, pitch and roll in turn and you just move each one. In the menu the right stick moves and changes values, and any button or switch picks.
 
 ## Build & Run
 

@@ -15,7 +15,8 @@ use crate::render::font;
 use crate::render::framebuffer::{Color, Framebuffer};
 use crate::render::rasterizer;
 use crate::render::terminal::{self, FpvView, RenderMode};
-use crate::ui::axis_mapping;
+use crate::input::setup::{Step, Wizard};
+use crate::ui::controller_setup;
 use crate::ui::menu;
 
 /// The flight controller's rate loop needs to run this fast to stay stable.
@@ -79,7 +80,7 @@ pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
         if !app.muted {
             if let Some(ref mut sound) = app.sound {
                 match app.state {
-                    AppState::Menu | AppState::AxisMapping => sound.play(Track::Menu),
+                    AppState::Menu | AppState::ControllerSetup => sound.play(Track::Menu),
                     AppState::Flying => sound.play(Track::Flight),
                 }
             }
@@ -98,8 +99,8 @@ pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
             AppState::Flying => {
                 handle_flying_input(app, frame_time, &mut accumulator);
             }
-            AppState::AxisMapping => {
-                handle_axis_mapping_input(app);
+            AppState::ControllerSetup => {
+                handle_setup_input(app, frame_time);
             }
         }
 
@@ -130,13 +131,13 @@ pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
                 run_flying_frame(app, &mut accumulator);
                 render_frame(terminal, app, size)?;
             }
-            AppState::AxisMapping => {
-                axis_mapping::render_axis_mapping(
-                    &mut app.framebuffer,
-                    app.axis_map_selection,
-                    app.axis_map_listening,
-                    app.gamepad.as_ref(),
-                );
+            AppState::ControllerSetup => {
+                let radio = app.gamepad.as_ref().filter(|gp| gp.connected).map(|gp| controller_setup::Radio {
+                    channels: &gp.channels,
+                    saved: gp.sticks_through(&gp.mapping),
+                    found: gp.sticks_through(&app.setup.mapping()),
+                });
+                controller_setup::render(&mut app.framebuffer, &app.setup, radio.as_ref());
                 render_frame(terminal, app, size)?;
             }
         }
@@ -224,9 +225,9 @@ fn handle_menu_input(app: &mut App) {
         MenuOption::Drone if change > 0 || enter => app.next_drone(),
         MenuOption::Map if change != 0 || enter => app.new_map(),
         MenuOption::Controller if enter => {
-            app.axis_map_selection = 0;
-            app.axis_map_listening = false;
-            app.state = AppState::AxisMapping;
+            let connected = app.gamepad.as_ref().is_some_and(|gp| gp.connected);
+            app.setup = Wizard::new(connected);
+            app.state = AppState::ControllerSetup;
             app.needs_clear = true;
         }
         MenuOption::Music if change != 0 || enter => {
@@ -360,56 +361,33 @@ fn run_flying_frame(app: &mut App, accumulator: &mut f32) {
     );
 }
 
-fn handle_axis_mapping_input(app: &mut App) {
-    if app.input.was_pressed(KeyCode::Esc) || app.input.was_pressed(KeyCode::Char('q')) {
-        if app.axis_map_listening {
-            app.axis_map_listening = false;
-        } else {
+fn handle_setup_input(app: &mut App, frame_time: f32) {
+    let back = app.input.was_pressed(KeyCode::Esc) || app.input.was_pressed(KeyCode::Char('q'));
+    if back {
+        app.state = AppState::Menu;
+        app.needs_clear = true;
+        return;
+    }
+    let connected = app.gamepad.as_ref().is_some_and(|gp| gp.connected);
+    let button = app.gamepad.as_ref().is_some_and(|gp| gp.button_pressed);
+    let enter = app.input.was_pressed(KeyCode::Enter) || button;
+    match app.setup.step {
+        Step::Ready if enter => app.setup.start(),
+        Step::Review if app.input.was_pressed(KeyCode::Char('r')) => app.setup.start(),
+        Step::Review if enter => {
+            if let Some(gp) = app.gamepad.as_mut() {
+                gp.mapping = app.setup.mapping();
+                gp.mapping.save(&gp.name);
+            }
             app.state = AppState::Menu;
             app.needs_clear = true;
+            return;
         }
-        return;
+        _ => {}
     }
-
-    if app.axis_map_listening {
-        // Detect axis movement
-        if let Some(ref gp) = app.gamepad {
-            if let Some(axis) = gp.detect_axis() {
-                if let Some(ref mut gp) = app.gamepad {
-                    gp.mapping.get_mut(app.axis_map_selection).axis = axis;
-                    gp.mapping.save(&gp.name);
-                }
-                app.axis_map_listening = false;
-            }
-        }
-        return;
-    }
-
-    // Navigation
-    if (app.input.was_pressed(KeyCode::Char('i')) || app.input.was_pressed(KeyCode::Up))
-        && app.axis_map_selection > 0
-    {
-        app.axis_map_selection -= 1;
-    }
-    if (app.input.was_pressed(KeyCode::Char('k')) || app.input.was_pressed(KeyCode::Down))
-        && app.axis_map_selection < 3
-    {
-        app.axis_map_selection += 1;
-    }
-
-    if app.input.was_pressed(KeyCode::Enter)
-        && app.gamepad.as_ref().is_some_and(|gp| gp.connected)
-    {
-        app.axis_map_listening = true;
-    }
-
-    // I key for invert (when not used for navigation; use 'v' instead)
-    if app.input.was_pressed(KeyCode::Char('v')) {
-        if let Some(ref mut gp) = app.gamepad {
-            let a = gp.mapping.get_mut(app.axis_map_selection);
-            a.inverted = !a.inverted;
-            gp.mapping.save(&gp.name);
-        }
+    match app.gamepad.as_ref() {
+        Some(gp) => app.setup.update(&gp.channels, connected, frame_time),
+        None => app.setup.update(&Default::default(), false, frame_time),
     }
 }
 
@@ -432,9 +410,9 @@ fn render_frame(
 
     match app.render_mode {
         RenderMode::Kitty => {
-            // The axis mapping screen is often still, so allow the
-            // unchanged-frame skip outside flight. The flight view and the
-            // menu backdrop change every frame.
+            // The setup screen is often still, so allow the unchanged-frame
+            // skip outside flight. The flight view and the menu backdrop
+            // change every frame.
             let allow_skip = !matches!(app.state, AppState::Flying);
             app.kitty
                 .render_frame(&app.framebuffer, size.width, size.height, allow_skip)?;

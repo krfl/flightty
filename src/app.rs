@@ -1,6 +1,7 @@
 use crate::audio::music::SoundManager;
 use crate::input::controls::InputState;
 use crate::input::gamepad::GamepadInput;
+use crate::input::setup::Wizard;
 use crate::physics::drone::{DroneConfig, DroneState};
 use crate::physics::world::PhysicsWorld;
 use crate::physics::profile::{self, PROFILES};
@@ -12,7 +13,7 @@ use crate::world::scene::Scene;
 pub enum AppState {
     Menu,
     Flying,
-    AxisMapping,
+    ControllerSetup,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -64,9 +65,7 @@ pub struct App {
     /// Whether the radio stick is still pushed from the last menu step, up
     /// and down then left and right, so one push makes one step.
     pub menu_stick_held: [bool; 2],
-    // Axis mapping state
-    pub axis_map_selection: usize,
-    pub axis_map_listening: bool,
+    pub setup: Wizard,
     pub needs_clear: bool,
     pub kitty_supported: bool,
     pub sound: Option<SoundManager>,
@@ -102,8 +101,7 @@ impl App {
             menu_selection: 0,
             menu_camera_s: 0.0,
             menu_stick_held: [false; 2],
-            axis_map_selection: 0,
-            axis_map_listening: false,
+            setup: Wizard::new(false),
             needs_clear: false,
             kitty_supported,
             sound: SoundManager::new(),

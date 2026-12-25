@@ -1,15 +1,26 @@
 use gilrs::{Axis, EventType, GamepadId, Gilrs};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use super::controls::StickState;
 
-/// Assignment of a gilrs axis to a drone control.
+/// Where a control reads from.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum AxisSource {
+    /// A channel by its raw event code. Radios report channels gilrs has no
+    /// name for, so this is the only way to tell them apart.
+    Channel(u32),
+    /// Whichever channel gilrs reports under this name. Older mapping files
+    /// and the defaults use these.
+    Named(Axis),
+}
+
+/// Assignment of a radio channel to a drone control.
 #[derive(Clone)]
 pub struct AxisAssignment {
-    pub axis: Axis,
+    pub axis: AxisSource,
     pub inverted: bool,
 }
 
@@ -25,10 +36,10 @@ impl Default for AxisMapping {
     /// Mode 2 defaults (most common RC layout).
     fn default() -> Self {
         Self {
-            throttle: AxisAssignment { axis: Axis::LeftStickY, inverted: false },
-            yaw: AxisAssignment { axis: Axis::LeftStickX, inverted: false },
-            pitch: AxisAssignment { axis: Axis::RightStickY, inverted: true },
-            roll: AxisAssignment { axis: Axis::RightStickX, inverted: false },
+            throttle: AxisAssignment { axis: AxisSource::Named(Axis::LeftStickY), inverted: false },
+            yaw: AxisAssignment { axis: AxisSource::Named(Axis::LeftStickX), inverted: false },
+            pitch: AxisAssignment { axis: AxisSource::Named(Axis::RightStickY), inverted: true },
+            roll: AxisAssignment { axis: AxisSource::Named(Axis::RightStickX), inverted: false },
         }
     }
 }
@@ -45,6 +56,20 @@ fn dirs_home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
+}
+
+fn source_to_str(source: &AxisSource) -> String {
+    match source {
+        AxisSource::Channel(code) => format!("ch:{code}"),
+        AxisSource::Named(axis) => axis_to_str(axis),
+    }
+}
+
+fn str_to_source(s: &str) -> Option<AxisSource> {
+    match s.trim().strip_prefix("ch:") {
+        Some(code) => code.parse().ok().map(AxisSource::Channel),
+        None => str_to_axis(s).map(AxisSource::Named),
+    }
 }
 
 fn axis_to_str(axis: &Axis) -> String {
@@ -77,17 +102,6 @@ fn str_to_axis(s: &str) -> Option<Axis> {
 }
 
 impl AxisMapping {
-    /// Get assignment by index (0=throttle, 1=yaw, 2=pitch, 3=roll).
-    pub fn get_mut(&mut self, index: usize) -> &mut AxisAssignment {
-        match index {
-            0 => &mut self.throttle,
-            1 => &mut self.yaw,
-            2 => &mut self.pitch,
-            3 => &mut self.roll,
-            _ => panic!("invalid axis index"),
-        }
-    }
-
     /// Save axis mapping for a specific controller.
     pub fn save(&self, controller_name: &str) {
         let dir = config_path();
@@ -95,10 +109,10 @@ impl AxisMapping {
 
         let content = format!(
             "throttle={},{}\nyaw={},{}\npitch={},{}\nroll={},{}\n",
-            axis_to_str(&self.throttle.axis), self.throttle.inverted,
-            axis_to_str(&self.yaw.axis), self.yaw.inverted,
-            axis_to_str(&self.pitch.axis), self.pitch.inverted,
-            axis_to_str(&self.roll.axis), self.roll.inverted,
+            source_to_str(&self.throttle.axis), self.throttle.inverted,
+            source_to_str(&self.yaw.axis), self.yaw.inverted,
+            source_to_str(&self.pitch.axis), self.pitch.inverted,
+            source_to_str(&self.roll.axis), self.roll.inverted,
         );
 
         let safe_name = sanitize_filename(controller_name);
@@ -119,7 +133,7 @@ impl AxisMapping {
         for line in content.lines() {
             let Some((key, rest)) = line.split_once('=') else { continue };
             let Some((axis_str, inv_str)) = rest.rsplit_once(',') else { continue };
-            let Some(axis) = str_to_axis(axis_str) else { continue };
+            let Some(axis) = str_to_source(axis_str) else { continue };
             let inverted = inv_str.trim() == "true";
             let assignment = AxisAssignment { axis, inverted };
 
@@ -142,19 +156,6 @@ fn sanitize_filename(name: &str) -> String {
         .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '_' })
         .collect()
 }
-
-/// All axes we check when listening for stick input.
-#[allow(dead_code)]
-pub const ALL_AXES: [Axis; 8] = [
-    Axis::LeftStickX,
-    Axis::LeftStickY,
-    Axis::RightStickX,
-    Axis::RightStickY,
-    Axis::LeftZ,
-    Axis::RightZ,
-    Axis::DPadX,
-    Axis::DPadY,
-];
 
 /// Buttons are ignored this long after a controller is picked up. Radios
 /// can report switches that are already on as presses when they connect.
@@ -179,8 +180,11 @@ pub struct GamepadInput {
     pub mapping: AxisMapping,
     /// Whether any button or switch was pressed during the last poll.
     pub button_pressed: bool,
-    /// Last known values for ALL axes seen via events (including unmapped ones).
-    pub live_axes: HashMap<Axis, f32>,
+    /// Last value of every channel that has reported, by raw event code.
+    /// Sorted by code, which on radios follows the channel order.
+    pub channels: BTreeMap<u32, f32>,
+    /// Last value reported under each gilrs axis name, for named sources.
+    named: HashMap<Axis, f32>,
     last_scan: Instant,
     adopted_at: Instant,
 }
@@ -196,7 +200,8 @@ impl GamepadInput {
             sticks: StickState::default(),
             mapping: AxisMapping::default(),
             button_pressed: false,
-            live_axes: HashMap::new(),
+            channels: BTreeMap::new(),
+            named: HashMap::new(),
             last_scan: Instant::now(),
             adopted_at: Instant::now(),
         };
@@ -213,7 +218,8 @@ impl GamepadInput {
         self.connected = true;
         self.adopted_at = Instant::now();
         self.name = name;
-        self.live_axes.clear();
+        self.channels.clear();
+        self.named.clear();
         self.sticks = StickState::default();
     }
 
@@ -232,21 +238,44 @@ impl GamepadInput {
         self.id = None;
         self.connected = false;
         self.name.clear();
-        self.live_axes.clear();
+        self.channels.clear();
+        self.named.clear();
         self.sticks = StickState::default();
     }
 
-    fn read_axis(&self, assignment: &AxisAssignment) -> f32 {
-        // Read from live_axes (populated by events). Works for all axes including Unknown.
-        let val = self.live_axes.get(&assignment.axis).copied().unwrap_or(0.0);
+    fn value(&self, source: AxisSource) -> Option<f32> {
+        match source {
+            AxisSource::Channel(code) => self.channels.get(&code).copied(),
+            AxisSource::Named(axis) => self.named.get(&axis).copied(),
+        }
+    }
+
+    /// A control's value through `assignment`, -1 to 1.
+    pub fn read(&self, assignment: &AxisAssignment) -> f32 {
+        let val = self.value(assignment.axis).unwrap_or(0.0);
         if assignment.inverted { -val } else { val }
+    }
+
+    /// Sticks as `mapping` would read them right now.
+    pub fn sticks_through(&self, mapping: &AxisMapping) -> StickState {
+        let throttle = if self.value(mapping.throttle.axis).is_some() {
+            (self.read(&mapping.throttle) * 0.5 + 0.5).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        StickState {
+            throttle,
+            yaw: self.read(&mapping.yaw),
+            pitch: self.read(&mapping.pitch),
+            roll: self.read(&mapping.roll),
+        }
     }
 
     /// True once the throttle axis has reported a value since the controller
     /// was adopted. Before that the throttle reads as zero, but it must not
     /// count as "stick low" for arming.
     pub fn throttle_live(&self) -> bool {
-        self.connected && self.live_axes.contains_key(&self.mapping.throttle.axis)
+        self.connected && self.value(self.mapping.throttle.axis).is_some()
     }
 
     /// Poll gamepad events and update stick state. Returns true when a
@@ -274,9 +303,10 @@ impl GamepadInput {
                         self.button_pressed = true;
                     }
                 }
-                EventType::AxisChanged(axis, value, _) => {
+                EventType::AxisChanged(axis, value, code) => {
                     if self.id == Some(event.id) {
-                        self.live_axes.insert(axis, value);
+                        self.channels.insert(code.into_u32(), value);
+                        self.named.insert(axis, value);
                     }
                 }
                 _ => {}
@@ -301,44 +331,7 @@ impl GamepadInput {
             return adopted;
         }
 
-        // Read all axes from event-based live values (works for Unknown axes too)
-        self.sticks.throttle = if self.throttle_live() {
-            let raw = self.read_axis(&self.mapping.throttle.clone());
-            (raw * 0.5 + 0.5).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        self.sticks.yaw = self.read_axis(&self.mapping.yaw.clone());
-        self.sticks.pitch = self.read_axis(&self.mapping.pitch.clone());
-        self.sticks.roll = self.read_axis(&self.mapping.roll.clone());
-
+        self.sticks = self.sticks_through(&self.mapping);
         adopted
-    }
-
-    /// Get all axis values for the debug display (from events, catches everything).
-    pub fn all_axis_values(&self) -> Vec<(Axis, f32)> {
-        let mut result: Vec<(Axis, f32)> = self
-            .live_axes
-            .iter()
-            .filter(|(_, v)| v.abs() > 0.01)
-            .map(|(&a, &v)| (a, v))
-            .collect();
-        result.sort_by(|a, b| format!("{:?}", a.0).cmp(&format!("{:?}", b.0)));
-        result
-    }
-
-    /// Find the axis with the largest deflection (from events, catches everything).
-    pub fn detect_axis(&self) -> Option<Axis> {
-        let mut best_axis = None;
-        let mut best_val = 0.5f32;
-
-        for (&axis, &value) in &self.live_axes {
-            if value.abs() > best_val {
-                best_val = value.abs();
-                best_axis = Some(axis);
-            }
-        }
-
-        best_axis
     }
 }

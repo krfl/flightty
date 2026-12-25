@@ -1,0 +1,272 @@
+//! The controller setup wizard. It finds which radio channel is which stick
+//! by asking for one stick at a time, and works out from the way the stick
+//! was pushed whether the channel reads backwards.
+
+use std::collections::BTreeMap;
+
+use super::gamepad::{AxisAssignment, AxisMapping, AxisSource};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Control {
+    Throttle,
+    Yaw,
+    Pitch,
+    Roll,
+}
+
+impl Control {
+    pub const ALL: [Control; 4] = [Control::Throttle, Control::Yaw, Control::Pitch, Control::Roll];
+
+    /// Three letter name for tight spaces.
+    pub fn short(self) -> &'static str {
+        match self {
+            Control::Throttle => "THR",
+            Control::Yaw => "YAW",
+            Control::Pitch => "PIT",
+            Control::Roll => "ROL",
+        }
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+
+    /// Sign the sim wants when the stick goes the way the wizard asks:
+    /// throttle up, yaw right, pitch forward and roll right. Pitch forward
+    /// tips the nose down, which is negative pitch.
+    fn wanted_sign(self) -> f32 {
+        if self == Control::Pitch { -1.0 } else { 1.0 }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Step {
+    /// No radio yet.
+    Connect,
+    /// Waiting for the pilot to center the sticks and start.
+    Ready,
+    /// Watching for this stick to move and come back.
+    Find(Control),
+    /// Everything found, showing the sticks through the new mapping.
+    Review,
+}
+
+/// A channel the wizard settled on for a control.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Found {
+    pub code: u32,
+    pub inverted: bool,
+}
+
+/// Movement a channel needs before it counts as the stick being asked for.
+/// Pushing a centered stick to one end moves it 1.0, so this is most of a
+/// push.
+const TRAVEL: f32 = 0.8;
+/// The throttle has no center to come back to, so it has to cover more than
+/// half its travel.
+const THROTTLE_TRAVEL: f32 = 1.2;
+/// A centering stick counts as let go inside this.
+const CENTERED: f32 = 0.25;
+/// Change per update that still counts as holding still.
+const STILL: f32 = 0.02;
+/// How long the throttle has to rest at the bottom, seconds.
+const REST: f32 = 0.3;
+
+pub struct Wizard {
+    pub step: Step,
+    pub found: [Option<Found>; 4],
+    /// Channel being moved for the current step, once it has moved enough.
+    pub candidate: Option<u32>,
+    /// Lowest and highest value of each channel during the current step.
+    seen: BTreeMap<u32, (f32, f32)>,
+    /// Seconds the candidate has held still, and its last value.
+    still_for: f32,
+    last: f32,
+}
+
+impl Wizard {
+    pub fn new(connected: bool) -> Self {
+        Self {
+            step: if connected { Step::Ready } else { Step::Connect },
+            found: [None; 4],
+            candidate: None,
+            seen: BTreeMap::new(),
+            still_for: 0.0,
+            last: 0.0,
+        }
+    }
+
+    /// Start looking for the sticks, forgetting anything found so far.
+    pub fn start(&mut self) {
+        *self = Self::new(true);
+        self.step = Step::Find(Control::Throttle);
+    }
+
+    /// The control a channel was assigned to, if any.
+    pub fn control_of(&self, code: u32) -> Option<Control> {
+        Control::ALL.into_iter().find(|c| self.found[c.index()].is_some_and(|f| f.code == code))
+    }
+
+    /// The mapping found so far. Controls not found yet read nothing.
+    pub fn mapping(&self) -> AxisMapping {
+        let source = |c: Control| match self.found[c.index()] {
+            Some(f) => AxisAssignment { axis: AxisSource::Channel(f.code), inverted: f.inverted },
+            None => AxisAssignment { axis: AxisSource::Channel(u32::MAX), inverted: false },
+        };
+        AxisMapping {
+            throttle: source(Control::Throttle),
+            yaw: source(Control::Yaw),
+            pitch: source(Control::Pitch),
+            roll: source(Control::Roll),
+        }
+    }
+
+    /// Feed the latest channel values, `dt` seconds after the last ones.
+    pub fn update(&mut self, channels: &BTreeMap<u32, f32>, connected: bool, dt: f32) {
+        if !connected {
+            if self.step != Step::Connect {
+                *self = Self::new(false);
+            }
+            return;
+        }
+        let Step::Find(control) = self.step else {
+            if self.step == Step::Connect {
+                self.step = Step::Ready;
+            }
+            return;
+        };
+
+        for (&code, &value) in channels {
+            if self.control_of(code).is_some() {
+                continue;
+            }
+            let range = self.seen.entry(code).or_insert((value, value));
+            range.0 = range.0.min(value);
+            range.1 = range.1.max(value);
+        }
+
+        let travel = if control == Control::Throttle { THROTTLE_TRAVEL } else { TRAVEL };
+        if self.candidate.is_none() {
+            self.candidate = self
+                .seen
+                .iter()
+                .filter(|(_, (lo, hi))| hi - lo >= travel)
+                .max_by(|a, b| (a.1 .1 - a.1 .0).total_cmp(&(b.1 .1 - b.1 .0)))
+                .map(|(&code, _)| code);
+            self.still_for = 0.0;
+            self.last = self.candidate.and_then(|c| channels.get(&c)).copied().unwrap_or(0.0);
+        }
+        let Some(code) = self.candidate else { return };
+        let Some(&value) = channels.get(&code) else { return };
+        let (lo, hi) = self.seen[&code];
+
+        self.still_for = if (value - self.last).abs() < STILL { self.still_for + dt } else { 0.0 };
+        self.last = value;
+
+        // Which way the stick went from where it rests.
+        let pushed = if control == Control::Throttle {
+            // Done once it rests at one end. That end is the bottom.
+            let at_low = value - lo < 0.25 * (hi - lo);
+            let at_high = hi - value < 0.25 * (hi - lo);
+            if self.still_for < REST || !(at_low || at_high) {
+                return;
+            }
+            if at_low { 1.0 } else { -1.0 }
+        } else {
+            // Done once it is back in the middle. The far end is the push.
+            if value.abs() > CENTERED {
+                return;
+            }
+            if hi.abs() > lo.abs() { 1.0 } else { -1.0 }
+        };
+
+        self.found[control.index()] = Some(Found { code, inverted: pushed != control.wanted_sign() });
+        self.candidate = None;
+        self.seen.clear();
+        self.step = match control {
+            Control::Throttle => Step::Find(Control::Yaw),
+            Control::Yaw => Step::Find(Control::Pitch),
+            Control::Pitch => Step::Find(Control::Roll),
+            Control::Roll => Step::Review,
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Run `values` through the wizard as one channel moving, the others
+    /// still, a tenth of a second each and half a second on the last.
+    fn feed(w: &mut Wizard, channels: &mut BTreeMap<u32, f32>, code: u32, values: &[f32]) {
+        for (i, &v) in values.iter().enumerate() {
+            channels.insert(code, v);
+            let updates = if i + 1 == values.len() { 50 } else { 10 };
+            for _ in 0..updates {
+                w.update(channels, true, 0.01);
+            }
+        }
+    }
+
+    #[test]
+    fn finds_each_stick_and_its_direction() {
+        // A radio where throttle is channel 3 and reads +1 at the bottom, and
+        // pitch reads +1 when pushed forward.
+        let mut channels: BTreeMap<u32, f32> = [(1, 0.0), (2, 0.0), (3, 1.0), (4, 0.0), (5, -1.0)].into();
+        let mut w = Wizard::new(true);
+        assert_eq!(w.step, Step::Ready);
+        w.start();
+
+        feed(&mut w, &mut channels, 3, &[1.0, 0.2, -0.6, -1.0, -0.4, 0.5, 1.0]);
+        assert_eq!(w.step, Step::Find(Control::Yaw));
+        feed(&mut w, &mut channels, 4, &[0.3, 0.9, 1.0, 0.4, 0.0]);
+        assert_eq!(w.step, Step::Find(Control::Pitch));
+        feed(&mut w, &mut channels, 2, &[0.5, 1.0, 0.2, 0.0]);
+        assert_eq!(w.step, Step::Find(Control::Roll));
+        feed(&mut w, &mut channels, 1, &[-0.5, -1.0, -0.3, 0.0]);
+        assert_eq!(w.step, Step::Review);
+
+        assert_eq!(w.found[0], Some(Found { code: 3, inverted: true }));
+        assert_eq!(w.found[1], Some(Found { code: 4, inverted: false }));
+        assert_eq!(w.found[2], Some(Found { code: 2, inverted: true }));
+        assert_eq!(w.found[3], Some(Found { code: 1, inverted: true }));
+    }
+
+    #[test]
+    fn a_stick_already_taken_is_not_found_twice() {
+        let mut channels: BTreeMap<u32, f32> = [(1, -1.0), (2, 0.0)].into();
+        let mut w = Wizard::new(true);
+        w.start();
+        feed(&mut w, &mut channels, 1, &[-1.0, 1.0, -1.0]);
+        assert_eq!(w.step, Step::Find(Control::Yaw));
+        // Throttle moving again while yaw is wanted changes nothing.
+        feed(&mut w, &mut channels, 1, &[1.0, -1.0]);
+        assert_eq!(w.step, Step::Find(Control::Yaw));
+        feed(&mut w, &mut channels, 2, &[1.0, 0.0]);
+        assert_eq!(w.step, Step::Find(Control::Pitch));
+    }
+
+    #[test]
+    fn a_held_stick_is_not_taken_until_let_go() {
+        let mut channels: BTreeMap<u32, f32> = [(1, -1.0), (2, 0.0)].into();
+        let mut w = Wizard::new(true);
+        w.start();
+        feed(&mut w, &mut channels, 1, &[-1.0, 1.0, -1.0]);
+        feed(&mut w, &mut channels, 2, &[1.0]);
+        assert_eq!(w.step, Step::Find(Control::Yaw));
+        assert_eq!(w.candidate, Some(2));
+    }
+
+    #[test]
+    fn unplugging_starts_over() {
+        let mut channels: BTreeMap<u32, f32> = [(1, -1.0)].into();
+        let mut w = Wizard::new(true);
+        w.start();
+        feed(&mut w, &mut channels, 1, &[-1.0, 1.0, -1.0]);
+        w.update(&channels, false, 0.01);
+        assert_eq!(w.step, Step::Connect);
+        assert_eq!(w.found, [None; 4]);
+        w.update(&channels, true, 0.01);
+        assert_eq!(w.step, Step::Ready);
+    }
+}
