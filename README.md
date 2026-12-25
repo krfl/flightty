@@ -22,7 +22,7 @@ A physics-based FPV drone simulator that runs in the terminal. Written in Rust.
 - **Music**: embedded MP3 soundtrack with mute toggle
 - **Near-plane clipping**: Sutherland-Hodgman triangle clipping for close-up rendering
 - **Frustum culling**: bounding sphere culling skips off-screen meshes
-- **Menu system**: play, drone, music toggle, axis mapping and quit
+- **Menu**: a camera flies the current map behind it. Pick a drone, roll a new map, set up the controller, toggle music and switch render mode. A radio can drive the menu too
 
 ## Controls
 
@@ -38,6 +38,8 @@ A physics-based FPV drone simulator that runs in the terminal. Written in Rust.
 | `N` | Next drone (also in the menu) |
 | `Tab` | Toggle render mode |
 | `Esc` | Back to menu |
+
+In the menu the arrow keys (or `W`/`S` and `A`/`D`) move and change values and `Enter` picks.
 
 ### Radio Controller / Gamepad
 

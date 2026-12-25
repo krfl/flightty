@@ -156,6 +156,10 @@ pub const ALL_AXES: [Axis; 8] = [
     Axis::DPadY,
 ];
 
+/// Buttons are ignored this long after a controller is picked up. Radios
+/// can report switches that are already on as presses when they connect.
+const BUTTON_SETTLE: Duration = Duration::from_secs(1);
+
 /// How often to check the connected gamepad list by hand. Connect and
 /// disconnect normally arrive as events, this catches the ones that get lost.
 const SCAN_INTERVAL: Duration = Duration::from_secs(1);
@@ -173,9 +177,12 @@ pub struct GamepadInput {
     pub name: String,
     pub sticks: StickState,
     pub mapping: AxisMapping,
+    /// Whether any button or switch was pressed during the last poll.
+    pub button_pressed: bool,
     /// Last known values for ALL axes seen via events (including unmapped ones).
     pub live_axes: HashMap<Axis, f32>,
     last_scan: Instant,
+    adopted_at: Instant,
 }
 
 impl GamepadInput {
@@ -188,8 +195,10 @@ impl GamepadInput {
             name: String::new(),
             sticks: StickState::default(),
             mapping: AxisMapping::default(),
+            button_pressed: false,
             live_axes: HashMap::new(),
             last_scan: Instant::now(),
+            adopted_at: Instant::now(),
         };
         gp.adopt_any();
         Some(gp)
@@ -202,6 +211,7 @@ impl GamepadInput {
         self.mapping = AxisMapping::load(&name);
         self.id = Some(id);
         self.connected = true;
+        self.adopted_at = Instant::now();
         self.name = name;
         self.live_axes.clear();
         self.sticks = StickState::default();
@@ -243,6 +253,7 @@ impl GamepadInput {
     /// controller was adopted this call, so the caller can disarm.
     pub fn poll(&mut self) -> bool {
         let mut adopted = false;
+        self.button_pressed = false;
 
         while let Some(event) = self.gilrs.next_event() {
             match event.event {
@@ -256,6 +267,11 @@ impl GamepadInput {
                     if self.id == Some(event.id) {
                         self.forget();
                         adopted |= self.adopt_any();
+                    }
+                }
+                EventType::ButtonPressed(..) => {
+                    if self.id == Some(event.id) && self.adopted_at.elapsed() > BUTTON_SETTLE {
+                        self.button_pressed = true;
                     }
                 }
                 EventType::AxisChanged(axis, value, _) => {

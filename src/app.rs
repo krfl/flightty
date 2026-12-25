@@ -17,18 +17,22 @@ pub enum AppState {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum MenuOption {
-    Play,
+    Fly,
     Drone,
-    AxisMapping,
-    ToggleMusic,
+    Map,
+    Controller,
+    Music,
+    Screen,
     Quit,
 }
 
 pub const MENU_OPTIONS: &[MenuOption] = &[
-    MenuOption::Play,
+    MenuOption::Fly,
     MenuOption::Drone,
-    MenuOption::ToggleMusic,
-    MenuOption::AxisMapping,
+    MenuOption::Map,
+    MenuOption::Controller,
+    MenuOption::Music,
+    MenuOption::Screen,
     MenuOption::Quit,
 ];
 
@@ -55,6 +59,11 @@ pub struct App {
     pub running: bool,
     pub state: AppState,
     pub menu_selection: usize,
+    /// Distance along the race line of the camera behind the menu, m.
+    pub menu_camera_s: f32,
+    /// Whether the radio stick is still pushed from the last menu step, up
+    /// and down then left and right, so one push makes one step.
+    pub menu_stick_held: [bool; 2],
     // Axis mapping state
     pub axis_map_selection: usize,
     pub axis_map_listening: bool,
@@ -91,6 +100,8 @@ impl App {
             running: true,
             state: AppState::Menu,
             menu_selection: 0,
+            menu_camera_s: 0.0,
+            menu_stick_held: [false; 2],
             axis_map_selection: 0,
             axis_map_listening: false,
             needs_clear: false,
@@ -116,13 +127,44 @@ impl App {
 
     /// Switch to the next drone profile and remember the choice.
     pub fn next_drone(&mut self) {
-        self.profile_index = (self.profile_index + 1) % PROFILES.len();
-        self.config = PROFILES[self.profile_index].config;
-        profile::save_choice(self.profile_index);
+        self.select_drone((self.profile_index + 1) % PROFILES.len());
+    }
+
+    pub fn previous_drone(&mut self) {
+        self.select_drone((self.profile_index + PROFILES.len() - 1) % PROFILES.len());
+    }
+
+    fn select_drone(&mut self, index: usize) {
+        self.profile_index = index;
+        self.config = PROFILES[index].config;
+        profile::save_choice(index);
     }
 
     pub fn drone_label(&self) -> &'static str {
         PROFILES[self.profile_index].label
+    }
+
+    pub fn drone_summary(&self) -> &'static str {
+        PROFILES[self.profile_index].summary
+    }
+
+    /// Swap in a new random course and put the drone on its start.
+    pub fn new_map(&mut self) {
+        self.scene = crate::world::procedural::random_course();
+        self.menu_camera_s = 0.0;
+        self.reset();
+    }
+
+    /// Switch between kitty graphics and half blocks, if kitty is there.
+    pub fn toggle_render_mode(&mut self) {
+        if self.render_mode == RenderMode::Kitty {
+            let _ = crate::render::terminal::cleanup_kitty();
+        }
+        self.render_mode = self.render_mode.toggle(self.kitty_supported);
+        if self.render_mode == RenderMode::Kitty {
+            self.kitty.reset();
+        }
+        self.needs_clear = true;
     }
 
     pub fn resize_framebuffer(&mut self, term_cols: u16, term_rows: u16) {

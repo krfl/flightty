@@ -113,7 +113,7 @@ fn draw_glyph(
     }
 }
 
-fn fill_rect(fb: &mut Framebuffer, x: i32, y: i32, w: i32, h: i32, color: Color) {
+pub fn fill_rect(fb: &mut Framebuffer, x: i32, y: i32, w: i32, h: i32, color: Color) {
     for py in y.max(0)..(y + h).min(fb.height as i32) {
         for px in x.max(0)..(x + w).min(fb.width as i32) {
             let idx = (py as u32 * fb.width + px as u32) as usize;

@@ -30,6 +30,10 @@ const TARGET_FPS: u64 = 60;
 /// noticeable share of a 16 ms frame. Sleep until this close to the deadline
 /// and spin the rest.
 const SPIN_MARGIN: Duration = Duration::from_micros(1500);
+/// Speed of the camera that flies the course behind the menu, m/s.
+const MENU_FLYBY_SPEED: f32 = 12.0;
+/// How far ahead along the line that camera looks, m.
+const MENU_FLYBY_LOOK_AHEAD: f32 = 14.0;
 /// How often to retry opening the gamepad backend when it failed at startup.
 const GAMEPAD_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -107,14 +111,19 @@ pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
         // Render current state
         match app.state {
             AppState::Menu => {
-                let drone_label = app.drone_label();
-                menu::render_menu(
-                    &mut app.framebuffer,
-                    app.menu_selection,
-                    MENU_OPTIONS,
-                    app.muted,
-                    drone_label,
-                );
+                render_menu_backdrop(app, frame_time);
+                let controller = app.gamepad.as_ref().filter(|gp| gp.connected).map(|gp| gp.name.as_str());
+                let view = menu::MenuView {
+                    selection: app.menu_selection,
+                    options: MENU_OPTIONS,
+                    drone_label: app.drone_label(),
+                    drone_summary: app.drone_summary(),
+                    map: app.scene.seed,
+                    muted: app.muted,
+                    render_mode: app.render_mode,
+                    controller,
+                };
+                menu::render_menu(&mut app.framebuffer, &view);
                 render_frame(terminal, app, size)?;
             }
             AppState::Flying => {
@@ -147,59 +156,122 @@ pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
     Ok(())
 }
 
+/// Radio stick deflection that counts as a push in the menu, and the point it
+/// has to come back inside before the next push counts.
+const MENU_STICK_PUSH: f32 = 0.6;
+const MENU_STICK_RELEASE: f32 = 0.3;
+
+/// One step from a held stick: -1, 0 or 1. `held` keeps it to one step per
+/// push.
+fn stick_step(value: f32, held: &mut bool) -> i32 {
+    if value.abs() < MENU_STICK_RELEASE {
+        *held = false;
+    }
+    if *held || value.abs() < MENU_STICK_PUSH {
+        return 0;
+    }
+    *held = true;
+    if value < 0.0 { -1 } else { 1 }
+}
+
 fn handle_menu_input(app: &mut App) {
-    let num_options = MENU_OPTIONS.len();
-
-    // Keyboard navigation
-    if (app.input.was_pressed(KeyCode::Char('i')) || app.input.was_pressed(KeyCode::Up))
-        && app.menu_selection > 0
-    {
-        app.menu_selection -= 1;
+    let pressed = |app: &App, keys: &[KeyCode]| keys.iter().any(|&k| app.input.was_pressed(k));
+    let mut vertical = 0;
+    let mut change = 0;
+    if pressed(app, &[KeyCode::Up, KeyCode::Char('i'), KeyCode::Char('w')]) {
+        vertical = -1;
     }
-    if (app.input.was_pressed(KeyCode::Char('k')) || app.input.was_pressed(KeyCode::Down))
-        && app.menu_selection < num_options - 1
-    {
-        app.menu_selection += 1;
+    if pressed(app, &[KeyCode::Down, KeyCode::Char('k'), KeyCode::Char('s')]) {
+        vertical = 1;
+    }
+    if pressed(app, &[KeyCode::Left, KeyCode::Char('j'), KeyCode::Char('a')]) {
+        change = -1;
+    }
+    if pressed(app, &[KeyCode::Right, KeyCode::Char('l'), KeyCode::Char('d')]) {
+        change = 1;
+    }
+    let mut enter = app.input.was_pressed(KeyCode::Enter);
+
+    // The radio steps through the menu with the right stick: pitch forward
+    // is up, roll moves left and right. Any button or switch is enter.
+    if let Some(gp) = app.gamepad.as_ref().filter(|gp| gp.connected) {
+        let [up_down, left_right] = &mut app.menu_stick_held;
+        vertical = match stick_step(gp.sticks.pitch, up_down) {
+            0 => vertical,
+            step => step,
+        };
+        change = match stick_step(gp.sticks.roll, left_right) {
+            0 => change,
+            step => step,
+        };
+        enter |= gp.button_pressed;
     }
 
+    let count = MENU_OPTIONS.len() as i32;
+    app.menu_selection = (app.menu_selection as i32 + vertical).clamp(0, count - 1) as usize;
 
     if app.input.was_pressed(KeyCode::Char('n')) {
         app.next_drone();
     }
 
-    let selected = app.input.was_pressed(KeyCode::Enter);
-
-    if selected {
-        match MENU_OPTIONS[app.menu_selection] {
-            MenuOption::Play => {
-                app.scene = crate::world::procedural::random_course();
-                app.reset();
-                app.state = AppState::Flying;
-                app.needs_clear = true;
-            }
-            MenuOption::Drone => {
-                app.next_drone();
-            }
-            MenuOption::AxisMapping => {
-                app.axis_map_selection = 0;
-                app.axis_map_listening = false;
-                app.state = AppState::AxisMapping;
-                app.needs_clear = true;
-            }
-            MenuOption::ToggleMusic => {
-                app.muted = !app.muted;
-                if let Some(ref mut sound) = app.sound {
-                    if app.muted {
-                        sound.stop();
-                    }
-                    // If unmuted, the music loop at the top of the frame will restart it
-                }
-            }
-            MenuOption::Quit => {
-                app.running = false;
+    match MENU_OPTIONS[app.menu_selection] {
+        MenuOption::Fly if enter => {
+            app.reset();
+            app.state = AppState::Flying;
+            app.needs_clear = true;
+        }
+        MenuOption::Drone if change < 0 => app.previous_drone(),
+        MenuOption::Drone if change > 0 || enter => app.next_drone(),
+        MenuOption::Map if change != 0 || enter => app.new_map(),
+        MenuOption::Controller if enter => {
+            app.axis_map_selection = 0;
+            app.axis_map_listening = false;
+            app.state = AppState::AxisMapping;
+            app.needs_clear = true;
+        }
+        MenuOption::Music if change != 0 || enter => {
+            app.muted = !app.muted;
+            // Unmuting restarts the music at the top of the next frame.
+            if let Some(sound) = app.sound.as_mut().filter(|_| app.muted) {
+                sound.stop();
             }
         }
+        MenuOption::Screen if change != 0 || enter => app.toggle_render_mode(),
+        MenuOption::Quit if enter => app.running = false,
+        _ => {}
     }
+}
+
+/// The course seen from a camera flying round the race line, for behind the
+/// menu.
+fn render_menu_backdrop(app: &mut App, frame_time: f32) {
+    let line = &app.scene.race_line;
+    if line.len() < 2 {
+        app.framebuffer.clear_gradient(Color::new(15, 20, 60), rasterizer::FOG_COLOR);
+        return;
+    }
+    let n = line.len() as f32;
+    app.menu_camera_s = (app.menu_camera_s + frame_time * MENU_FLYBY_SPEED) % n;
+    let sample = |s: f32| {
+        let s = s.rem_euclid(n);
+        let i = s.floor() as usize;
+        let a = line[i % line.len()];
+        let b = line[(i + 1) % line.len()];
+        a + (b - a) * (s - i as f32)
+    };
+    let eye = sample(app.menu_camera_s);
+    let target = sample(app.menu_camera_s + MENU_FLYBY_LOOK_AHEAD);
+    let view = nalgebra::Isometry3::look_at_rh(&eye, &target, &nalgebra::Vector3::y()).to_homogeneous();
+    let aspect = app.framebuffer.width as f32 / app.framebuffer.height as f32;
+    let proj = camera::projection_matrix(100.0, aspect);
+    rasterizer::render_scene(
+        &mut app.framebuffer,
+        &app.scene.meshes,
+        &(proj * view),
+        &eye,
+        &mut app.raster_verts,
+        &mut app.draw_order,
+    );
 }
 
 fn handle_flying_input(app: &mut App, frame_time: f32, _accumulator: &mut f32) {
@@ -222,14 +294,7 @@ fn handle_flying_input(app: &mut App, frame_time: f32, _accumulator: &mut f32) {
 
     // Render mode toggle
     if app.input.was_pressed(KeyCode::Tab) {
-        if app.render_mode == RenderMode::Kitty {
-            let _ = terminal::cleanup_kitty();
-        }
-        app.render_mode = app.render_mode.toggle(app.kitty_supported);
-        if app.render_mode == RenderMode::Kitty {
-            app.kitty.reset();
-        }
-        app.needs_clear = true;
+        app.toggle_render_mode();
     }
 
     // Update sticks: gamepad priority
@@ -367,8 +432,9 @@ fn render_frame(
 
     match app.render_mode {
         RenderMode::Kitty => {
-            // Menus/axis screens can be static, so allow the unchanged-frame
-            // skip there; the flight view changes every frame.
+            // The axis mapping screen is often still, so allow the
+            // unchanged-frame skip outside flight. The flight view and the
+            // menu backdrop change every frame.
             let allow_skip = !matches!(app.state, AppState::Flying);
             app.kitty
                 .render_frame(&app.framebuffer, size.width, size.height, allow_skip)?;

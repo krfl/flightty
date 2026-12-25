@@ -9,6 +9,8 @@ pub struct DroneProfile {
     pub name: &'static str,
     /// Short upper-case label for the bitmap font.
     pub label: &'static str,
+    /// One line about the build for the menu, upper case.
+    pub summary: &'static str,
     pub config: DroneConfig,
 }
 
@@ -35,6 +37,7 @@ pub static PROFILES: [DroneProfile; 3] = [
     DroneProfile {
         name: "5 inch",
         label: "5 INCH",
+        summary: "ERA 5  6S  720 G",
         config: DroneConfig {
             mass: 0.72,
             inertia: [0.0020, 0.0032, 0.0018],
@@ -71,6 +74,7 @@ pub static PROFILES: [DroneProfile; 3] = [
     DroneProfile {
         name: "3 inch",
         label: "3 INCH",
+        summary: "S30 PRO  4S  244 G",
         config: DroneConfig {
             mass: 0.244,
             inertia: [0.00028, 0.00048, 0.00026],
@@ -108,6 +112,7 @@ pub static PROFILES: [DroneProfile; 3] = [
     DroneProfile {
         name: "Tinywhoop",
         label: "TINYWHOOP",
+        summary: "AIR65  1S  26 G",
         config: DroneConfig {
             mass: 0.026,
             inertia: [9.0e-6, 1.4e-5, 8.0e-6],
