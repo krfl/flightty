@@ -109,18 +109,6 @@ impl Framebuffer {
         self.color[(y * self.width + x) as usize]
     }
 
-    /// Darken a rectangle by `factor`, clipped to the buffer.
-    pub fn shade_rect(&mut self, x: i32, y: i32, w: i32, h: i32, factor: f32) {
-        let (fw, fh) = (self.width as i32, self.height as i32);
-        for py in y.max(0)..(y + h).min(fh) {
-            let row = (py * fw) as usize;
-            for px in x.max(0)..(x + w).min(fw) {
-                let c = &mut self.color[row + px as usize];
-                *c = c.scale(factor);
-            }
-        }
-    }
-
     /// Merge another framebuffer into this one using depth comparison.
     #[allow(dead_code)]
     pub fn merge(&mut self, other: &Framebuffer) {

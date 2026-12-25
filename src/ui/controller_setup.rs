@@ -1,25 +1,25 @@
-//! The controller setup screen: instructions for the current step, the two
-//! sticks drawn live and every channel the radio reports.
+//! The radio setup screen, in the same look as the menu: the step and what
+//! to do on the left, the two sticks drawn live under it and the channels
+//! the radio reports on the right. On a small terminal the channels become
+//! a row of thin upright bars beside the sticks.
 
 use std::collections::BTreeMap;
 
 use crate::input::controls::StickState;
 use crate::input::setup::{Control, Step, Wizard};
-use crate::render::font;
+use crate::render::font::{SMALL_ADVANCE, SMALL_HEIGHT};
 use crate::render::framebuffer::{Color, Framebuffer};
+use crate::render::terminal::RenderMode;
+use crate::ui::kit::*;
 
-const BACKGROUND: Color = Color::new(10, 10, 25);
-const TITLE: Color = Color::new(255, 200, 50);
-const ASK: Color = Color::new(255, 255, 120);
-const TEXT: Color = Color::new(200, 200, 220);
-const HINT: Color = Color::new(110, 110, 140);
-const FRAME: Color = Color::new(90, 90, 120);
-const CROSS: Color = Color::new(40, 40, 60);
-const DOT: Color = Color::new(80, 220, 255);
-const DOT_IDLE: Color = Color::new(70, 70, 95);
-const BAR: Color = Color::new(110, 110, 140);
-const BAR_MOVING: Color = Color::new(255, 220, 60);
-const BAR_FOUND: Color = Color::new(80, 230, 120);
+/// Lines and crosshairs inside the stick boxes and bar tracks.
+const FRAME: Color = Color::new(78, 84, 116);
+const CROSS: Color = Color::new(46, 50, 74);
+/// A channel nobody has claimed yet.
+const BAR: Color = Color::new(96, 124, 168);
+
+/// How long a stick stays lit after it is found, s.
+const FOUND_FLASH: f32 = 0.8;
 
 /// What the connected radio reports.
 pub struct Radio<'a> {
@@ -31,129 +31,346 @@ pub struct Radio<'a> {
     pub found: StickState,
 }
 
-pub fn render(fb: &mut Framebuffer, wizard: &Wizard, radio: Option<&Radio>) {
-    fb.color.fill(BACKGROUND);
-    let w = fb.width as i32;
-    let h = fb.height as i32;
-    if w < 32 || h < 32 {
+/// When each stick was found, so it can light up for a moment.
+pub struct SetupFlash {
+    had: [bool; 4],
+    age: [f32; 4],
+}
+
+impl SetupFlash {
+    pub fn new() -> Self {
+        Self { had: [false; 4], age: [FOUND_FLASH; 4] }
+    }
+
+    pub fn tick(&mut self, dt: f32, wizard: &Wizard) {
+        for i in 0..4 {
+            let has = wizard.found[i].is_some();
+            if has && !self.had[i] {
+                self.age[i] = 0.0;
+            }
+            self.had[i] = has;
+            self.age[i] = (self.age[i] + dt).min(FOUND_FLASH);
+        }
+    }
+
+    /// How lit the stick is, 1 just found down to 0.
+    fn glow(&self, control: Control) -> f32 {
+        1.0 - self.age[control as usize] / FOUND_FLASH
+    }
+}
+
+/// Everything the setup screen shows.
+pub struct SetupView<'a> {
+    pub wizard: &'a Wizard,
+    pub radio: Option<Radio<'a>>,
+    /// Name of the connected radio, if any.
+    pub controller: Option<&'a str>,
+    /// Seconds since the radio came or went.
+    pub radio_changed: f32,
+    /// Whether the hints should name radio controls rather than keys.
+    pub radio_hints: bool,
+    pub flash: &'a SetupFlash,
+    pub render_mode: RenderMode,
+}
+
+/// Which way the asked stick has to go, drawn as an arrow in its box.
+#[derive(Clone, Copy, PartialEq)]
+enum Push {
+    Up,
+    Right,
+}
+
+/// The two lines that say what to do now. Each fits in 15 characters so it
+/// sits beside the channel list.
+fn prompt(step: Step) -> [&'static str; 2] {
+    match step {
+        Step::Connect => ["PLUG IN A RADIO", "SET TO JOYSTICK"],
+        Step::Ready => ["THROTTLE DOWN", "STICKS CENTERED"],
+        Step::Find(Control::Throttle) => ["THROTTLE TO TOP", "THEN BACK DOWN"],
+        Step::Find(Control::Yaw) => ["YAW FULL RIGHT", "THEN LET GO"],
+        Step::Find(Control::Pitch) => ["PITCH FORWARD", "THEN LET GO"],
+        Step::Find(Control::Roll) => ["ROLL FULL RIGHT", "THEN LET GO"],
+        Step::Review => ["ALL FOUND", "CHECK STICKS"],
+    }
+}
+
+pub fn render(fb: &mut Framebuffer, view: &SetupView) {
+    let (u, w, h) = units(fb, view.render_mode);
+    if w < 48 || h < 40 {
+        shade(fb, u, |_, _| SHADE_TEXT);
         return;
     }
-    let scale = (w as u32 / 400).clamp(1, 3);
-    let ch = 8 * scale as i32;
-    let line_h = ch + (ch / 4).max(2);
-    let centered = |text: &str| (w - text.len() as i32 * ch) / 2;
+    let wizard = view.wizard;
+    let roomy = h >= 80;
+    let wide = w >= 170 && roomy;
+    let x0 = (w / 12).clamp(8, 24);
+    let right = w - x0.min(16);
+    let strip_y = h - SMALL_HEIGHT - if roomy { 4 } else { 2 };
+    let bottom = strip_y - if roomy { 5 } else { 3 };
 
-    let (heading, ask) = match wizard.step {
-        Step::Connect => ("CONNECT YOUR RADIO", "USB JOYSTICK MODE"),
-        Step::Ready => ("THROTTLE DOWN", "STICKS CENTERED"),
-        Step::Find(Control::Throttle) => ("1/4 THROTTLE", "FULL UP THEN BACK DOWN"),
-        Step::Find(Control::Yaw) => ("2/4 YAW", "FULL RIGHT THEN LET GO"),
-        Step::Find(Control::Pitch) => ("3/4 PITCH", "FULL FORWARD THEN LET GO"),
-        Step::Find(Control::Roll) => ("4/4 ROLL", "FULL RIGHT THEN LET GO"),
-        Step::Review => ("ALL FOUND", "CHECK THE STICKS"),
-    };
-    let hint = match wizard.step {
-        Step::Connect => "ESC BACK",
-        Step::Ready => "ENTER START  ESC BACK",
-        Step::Find(_) => "ESC CANCEL",
-        Step::Review => "ENTER SAVE  R REDO",
-    };
+    // Down the left: title, the four sticks as steps, then what to do.
+    let title = "RADIO";
+    let title_y = if roomy { 7 } else { 1 };
+    let steps_y = if roomy { title_y + TITLE_HEIGHT + 10 } else { title_y };
+    let prompt_y = steps_y + SMALL_HEIGHT + if roomy { 6 } else { 2 };
+    let content_y = prompt_y + 2 * (SMALL_HEIGHT + 2) + if roomy { 7 } else { 2 };
 
-    let mut y = ch / 2;
-    font::draw_string(fb, "CONTROLLER SETUP", centered("CONTROLLER SETUP"), y, TITLE, None, scale);
-    y += line_h + ch / 2;
-    font::draw_string(fb, heading, centered(heading), y, TEXT, None, scale);
-    y += line_h;
-    font::draw_string(fb, ask, centered(ask), y, ASK, None, scale);
-    y += line_h + ch / 2;
-    let hint_y = h - ch - ch / 2;
-    font::draw_string(fb, hint, centered(hint), hint_y, HINT, None, scale);
+    // The flyby stays, dimmed all over since the channels reach across,
+    // and darker at the top and bottom edges like the menu.
+    let fade_top = strip_y - 14;
+    let band_bottom = steps_y + SMALL_HEIGHT + 4;
+    shade(fb, u, |_, y| {
+        let mut f = SHADE_TEXT;
+        if y > fade_top {
+            f *= 1.0 - SHADE_STRIP * ((y - fade_top) as f32 / 12.0).min(1.0);
+        }
+        if y < band_bottom {
+            f *= 1.0 - SHADE_BAND * ((band_bottom - y) as f32 / 12.0).min(1.0);
+        }
+        f
+    });
 
-    let Some(radio) = radio else { return };
+    let mut c = Canvas { fb, u };
+    let mut status_left = x0;
+    if roomy {
+        c.title(title, x0, title_y, ACCENT);
+        status_left = x0 + title_width(title) + 10;
+    }
+    let steps_right = draw_steps(&mut c, view, x0, steps_y);
+    if !roomy {
+        status_left = steps_right + 10;
+    }
+    radio_status(&mut c, view.controller, view.radio_changed, right, title_y + 1, status_left);
+
+    let [ask, then] = prompt(wizard.step);
+    let ask_color = if wizard.step == Step::Review { RADIO_ON } else { SELECTED };
+    c.text(ask, x0, prompt_y, ask_color);
+    c.text(then, x0, prompt_y + SMALL_HEIGHT + 2, DETAIL);
 
     // The sticks as they read now. While looking, only what is found so far
     // moves. Before starting, the saved mapping shows, so a pilot can see
     // whether it needs redoing at all.
-    let (sticks, live) = match wizard.step {
-        Step::Ready | Step::Connect => (&radio.saved, [true; 4]),
-        _ => (&radio.found, wizard.found.map(|f| f.is_some())),
+    let empty = BTreeMap::new();
+    let resting = StickState::default();
+    let (sticks, live, channels) = match &view.radio {
+        Some(r) => match wizard.step {
+            Step::Ready | Step::Connect => (&r.saved, [true; 4], r.channels),
+            _ => (&r.found, wizard.found.map(|f| f.is_some()), r.channels),
+        },
+        None => (&resting, [false; 4], &empty),
     };
+    let asked = match wizard.step {
+        Step::Find(control) => Some(control),
+        _ => None,
+    };
+    let push = |side: [Control; 2]| match asked {
+        Some(c) if c == side[0] => Some(Push::Up),
+        Some(c) if c == side[1] => Some(Push::Right),
+        _ => None,
+    };
+    let glow = |side: [Control; 2]| view.flash.glow(side[0]).max(view.flash.glow(side[1]));
+    // Mode 2: throttle and yaw on the left, pitch and roll on the right.
+    // Throttle reads 0 to 1 and pitch forward reads negative, both drawn up.
+    let left_stick = [Control::Throttle, Control::Yaw];
+    let right_stick = [Control::Pitch, Control::Roll];
+    let left_xy = (sticks.yaw, sticks.throttle * 2.0 - 1.0);
+    let right_xy = (sticks.roll, -sticks.pitch);
+    let left_live = live[0] || live[1];
+    let right_live = live[2] || live[3];
+    let gap = if roomy { 8 } else { 5 };
 
-    // Two gimbals side by side on the left, channel bars on the right.
-    let area_h = hint_y - ch / 2 - y;
-    let list_chars = 12;
-    let list_w = list_chars * ch;
-    let gap = ch;
-    let g = ((w - list_w - gap * 4) / 2).min(area_h).min(h / 2);
-    if g < 12 {
+    if wide {
+        // Channels in a list down the right, from the steps line to the
+        // bottom. Sticks under the prompt on the left.
+        let list_x = right - LIST_W;
+        let g = (bottom - content_y).min((list_x - 8 - x0 - gap) / 2).max(0);
+        if g >= 12 {
+            gimbal(&mut c, x0, content_y, g, left_xy, left_live, push(left_stick), glow(left_stick));
+            gimbal(&mut c, x0 + g + gap, content_y, g, right_xy, right_live, push(right_stick), glow(right_stick));
+        }
+        channel_list(&mut c, view, channels, list_x, steps_y, bottom);
+    } else {
+        // Sticks and a row of upright channel bars side by side.
+        // Bars six units apart leave room for a letter under each. If that
+        // squeezes the sticks too small, the bars close up instead.
+        let g_max = bottom - content_y;
+        let n = (channels.len() as i32).max(1);
+        let room = right - x0 - 2 * gap;
+        let mut col = 6;
+        if (room - n * col) / 2 < 16.min(g_max) {
+            col = ((room - 2 * 16.min(g_max)) / n).clamp(3, 6);
+        }
+        let g = g_max.min((room - n * col) / 2).max(0);
+        if g >= 10 {
+            gimbal(&mut c, x0, content_y, g, left_xy, left_live, push(left_stick), glow(left_stick));
+            gimbal(&mut c, x0 + g + gap, content_y, g, right_xy, right_live, push(right_stick), glow(right_stick));
+        }
+        let mixer_x = x0 + 2 * g + 2 * gap;
+        channel_bars(&mut c, view, channels, mixer_x, content_y, right, bottom);
+    }
+
+    // Keys along the bottom: what this step wants on the left, the way out
+    // on the right.
+    let pick = if view.radio_hints { "SWITCH" } else { "ENTER" };
+    let (actions, back) = match wizard.step {
+        Step::Connect => (vec![], hint("ESC", "BACK")),
+        Step::Ready => (vec![hint(pick, "START")], hint("ESC", "BACK")),
+        Step::Find(_) => (vec![], hint("ESC", "CANCEL")),
+        Step::Review => (vec![hint(pick, "SAVE"), hint("R", "REDO")], hint("ESC", "BACK")),
+    };
+    let back = vec![back];
+    let back_w = hints_width(&back);
+    if actions.is_empty() {
+        draw_hints(&mut c, &back, x0, strip_y);
+    } else {
+        let mut x = x0;
+        for h in &actions {
+            if x + hint_width(h) > right {
+                break;
+            }
+            draw_hint(&mut c, h, x, strip_y);
+            x += hint_width(h) + HINT_GAP;
+        }
+        if x + 3 + back_w <= right {
+            draw_hints(&mut c, &back, right - back_w, strip_y);
+        }
+    }
+}
+
+/// THR YAW PIT ROL across, found ones green, the one being looked for in
+/// the accent and the rest dim. Returns where the last one ends.
+fn draw_steps(c: &mut Canvas, view: &SetupView, x: i32, y: i32) -> i32 {
+    let wizard = view.wizard;
+    let mut x = x;
+    for (i, control) in Control::ALL.into_iter().enumerate() {
+        let found = wizard.found[i].is_some();
+        let color = if wizard.step == Step::Find(control) {
+            ACCENT
+        } else if found {
+            RADIO_ON.lerp(ACCENT, view.flash.glow(control))
+        } else {
+            DIM
+        };
+        // A short bar under the step being looked for.
+        if wizard.step == Step::Find(control) {
+            c.fill(x, y + SMALL_HEIGHT + 1, text_width(control.short()), 1, ACCENT);
+        }
+        c.text(control.short(), x, y, color);
+        x += text_width(control.short()) + if i < 3 { SMALL_ADVANCE + 1 } else { 0 };
+    }
+    x
+}
+
+/// One stick in a square box `g` units across, its dot at `xy` with both
+/// running -1 to 1 and y up. `push` puts an arrow on the side the stick
+/// should go and `glow` lights the dot after the stick is found.
+#[allow(clippy::too_many_arguments)]
+fn gimbal(c: &mut Canvas, x: i32, y: i32, g: i32, xy: (f32, f32), live: bool, push: Option<Push>, glow: f32) {
+    c.shade(x, y, g, g, 0.45);
+    let mid = g / 2;
+    c.fill(x + mid, y + 1, 1, g - 2, CROSS);
+    c.fill(x + 1, y + mid, g - 2, 1, CROSS);
+    c.outline(x, y, g, g, if push.is_some() { ARROW } else { FRAME });
+    match push {
+        Some(Push::Up) => c.arrow_up(x + mid - 2, y + 2, ACCENT),
+        Some(Push::Right) => c.arrow(x + g - 5, y + mid - 2, true, ACCENT),
+        None => {}
+    }
+    let dot = if g >= 24 { 3 } else { 2 };
+    let reach = (mid - dot) as f32;
+    let px = x + mid + (xy.0.clamp(-1.0, 1.0) * reach).round() as i32;
+    let py = y + mid - (xy.1.clamp(-1.0, 1.0) * reach).round() as i32;
+    let color = if live { VALUE.lerp(ACCENT, glow) } else { DIM };
+    c.fill(px - dot / 2, py - dot / 2, dot, dot, color);
+}
+
+/// Width of the channel list: "CH16", a bar and a stick name.
+const LIST_W: i32 = 4 * SMALL_ADVANCE - 1 + 3 + BAR_W + 4 + 3 * SMALL_ADVANCE - 1;
+const BAR_W: i32 = 22;
+
+/// The color of a channel's bar and the stick it was found for.
+fn channel_color(view: &SetupView, code: u32) -> (Color, Option<Control>) {
+    let found = view.wizard.control_of(code);
+    let color = if view.wizard.candidate == Some(code) {
+        ACCENT
+    } else if let Some(control) = found {
+        RADIO_ON.lerp(ACCENT, view.flash.glow(control))
+    } else {
+        BAR
+    };
+    (color, found)
+}
+
+/// Which channels to show when they don't all fit: the ones found and the
+/// one moving first, then the rest in order. Comes back in channel order
+/// with each one's number.
+fn visible(view: &SetupView, channels: &BTreeMap<u32, f32>, room: usize) -> Vec<(usize, u32, f32)> {
+    let all: Vec<(usize, u32, f32)> = channels.iter().enumerate().map(|(i, (&c, &v))| (i + 1, c, v)).collect();
+    if all.len() <= room {
+        return all;
+    }
+    let wizard = view.wizard;
+    let key = |&(_, code, _): &(usize, u32, f32)| wizard.candidate != Some(code) && wizard.control_of(code).is_none();
+    let mut picked = all.clone();
+    picked.sort_by_key(key);
+    picked.truncate(room);
+    picked.sort_by_key(|&(n, ..)| n);
+    picked
+}
+
+/// Each channel the radio has reported, as many as fit between `top` and
+/// `bottom`, with a bar for its value and the stick it was found for.
+fn channel_list(c: &mut Canvas, view: &SetupView, channels: &BTreeMap<u32, f32>, x: i32, top: i32, bottom: i32) {
+    if channels.is_empty() {
         return;
     }
-    let total_w = g * 2 + gap * 3 + list_w;
-    let x0 = (w - total_w) / 2;
-    let gy = y + (area_h - g) / 2;
-    // Mode 2: throttle and yaw on the left, pitch and roll on the right.
-    // Pitch forward reads negative and should draw up.
-    gimbal(fb, x0, gy, g, sticks.yaw, sticks.throttle * 2.0 - 1.0, live[1] || live[0]);
-    gimbal(fb, x0 + g + gap, gy, g, sticks.roll, -sticks.pitch, live[2] || live[3]);
-    channel_list(fb, wizard, radio.channels, x0 + g * 2 + gap * 3, y, area_h, scale);
-}
-
-/// A stick drawn as a square with a dot. `x` and `y` run -1 to 1, y up.
-fn gimbal(fb: &mut Framebuffer, left: i32, top: i32, size: i32, x: f32, y: f32, live: bool) {
-    let mid = size / 2;
-    font::fill_rect(fb, left + mid, top, 1, size, CROSS);
-    font::fill_rect(fb, left, top + mid, size, 1, CROSS);
-    outline(fb, left, top, size, size, FRAME);
-    let dot = (size / 10).max(2);
-    let reach = (mid - dot) as f32;
-    let px = left + mid + (x.clamp(-1.0, 1.0) * reach) as i32;
-    let py = top + mid - (y.clamp(-1.0, 1.0) * reach) as i32;
-    font::fill_rect(fb, px - dot / 2, py - dot / 2, dot, dot, if live { DOT } else { DOT_IDLE });
-}
-
-fn outline(fb: &mut Framebuffer, x: i32, y: i32, w: i32, h: i32, color: Color) {
-    font::fill_rect(fb, x, y, w, 1, color);
-    font::fill_rect(fb, x, y + h - 1, w, 1, color);
-    font::fill_rect(fb, x, y, 1, h, color);
-    font::fill_rect(fb, x + w - 1, y, 1, h, color);
-}
-
-/// Each channel the radio has reported, as many as fit, numbered in code
-/// order, with a bar
-/// for its value and the control it was found for.
-fn channel_list(
-    fb: &mut Framebuffer,
-    wizard: &Wizard,
-    channels: &BTreeMap<u32, f32>,
-    x: i32,
-    top: i32,
-    height: i32,
-    scale: u32,
-) {
-    let ch = 8 * scale as i32;
-    let line_h = ch + (ch / 4).max(2);
-    let rows = ((height / line_h).max(1) as usize).min(channels.len());
-    let top = top + (height - rows as i32 * line_h) / 2;
-    let bar_x = x + 4 * ch;
-    let bar_w = 4 * ch;
-    for (i, (&code, &value)) in channels.iter().take(rows).enumerate() {
-        let y = top + i as i32 * line_h;
-        let found = wizard.control_of(code);
-        let color = if wizard.candidate == Some(code) {
-            BAR_MOVING
-        } else if found.is_some() {
-            BAR_FOUND
-        } else {
-            BAR
-        };
-        font::draw_string(fb, &format!("CH{}", i + 1), x, y, TEXT, None, scale);
-        outline(fb, bar_x, y, bar_w, ch, FRAME);
-        let mid = bar_x + bar_w / 2;
-        let reach = (value.clamp(-1.0, 1.0) * (bar_w / 2 - 1) as f32) as i32;
+    let line = 9;
+    let room = ((bottom - top + 2) / line).max(1) as usize;
+    let bar_x = x + 4 * SMALL_ADVANCE + 2;
+    for (i, (n, code, value)) in visible(view, channels, room).into_iter().enumerate() {
+        let y = top + i as i32 * line;
+        let (color, found) = channel_color(view, code);
+        let moving = view.wizard.candidate == Some(code);
+        c.text(&format!("CH{n}"), x, y, if moving { SELECTED } else { LABEL });
+        c.shade(bar_x, y + 1, BAR_W, 5, 0.45);
+        c.outline(bar_x, y + 1, BAR_W, 5, FRAME);
+        let mid = bar_x + BAR_W / 2;
+        let reach = (value.clamp(-1.0, 1.0) * (BAR_W / 2 - 1) as f32).round() as i32;
         let (from, len) = if reach < 0 { (mid + reach, -reach) } else { (mid, reach) };
-        font::fill_rect(fb, from, y + 1, len.max(1), ch - 2, color);
+        c.fill(from, y + 2, len.max(1), 3, color);
         if let Some(control) = found {
-            font::draw_string(fb, control.short(), bar_x + bar_w + ch / 2, y, BAR_FOUND, None, scale);
+            c.text(control.short(), bar_x + BAR_W + 4, y, color);
+        }
+    }
+}
+
+/// The channels as a row of thin upright bars, for when there is no room
+/// for the list. Found ones get their stick's first letter underneath.
+fn channel_bars(c: &mut Canvas, view: &SetupView, channels: &BTreeMap<u32, f32>, x: i32, top: i32, right: i32, bottom: i32) {
+    if channels.is_empty() {
+        return;
+    }
+    let n = channels.len() as i32;
+    let col = ((right - x) / n).clamp(3, 6);
+    let room = ((right - x) / col).max(1) as usize;
+    let bar_w = (col - 1).min(SMALL_ADVANCE - 1);
+    let h = bottom - top - SMALL_HEIGHT - 2;
+    if h < 6 {
+        return;
+    }
+    for (i, (_, code, value)) in visible(view, channels, room).into_iter().enumerate() {
+        let bx = x + i as i32 * col;
+        let (color, found) = channel_color(view, code);
+        c.shade(bx, top, bar_w, h, 0.45);
+        c.outline(bx, top, bar_w, h, FRAME);
+        let mid = top + h / 2;
+        let reach = (value.clamp(-1.0, 1.0) * (h / 2 - 1) as f32).round() as i32;
+        let (from, len) = if reach > 0 { (mid - reach, reach) } else { (mid, -reach) };
+        let inner = if bar_w > 2 { 1 } else { 0 };
+        c.fill(bx + inner, from, bar_w - 2 * inner, len.max(1), color);
+        if let Some(control) = found {
+            let letter = &control.short()[..1];
+            c.text(letter, bx + (bar_w - 5) / 2, bottom - SMALL_HEIGHT, color);
         }
     }
 }

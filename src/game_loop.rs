@@ -5,7 +5,7 @@ use crossterm::event::KeyCode;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
-use crate::app::{App, AppState, MenuOption, MENU_OPTIONS};
+use crate::app::{App, AppState, MenuOption};
 use crate::audio::music::Track;
 use crate::input::controls::StickState;
 use crate::input::gamepad::GamepadInput;
@@ -17,7 +17,7 @@ use crate::render::rasterizer;
 use crate::render::terminal::{self, FpvView, RenderMode};
 use crate::input::setup::{Step, Wizard};
 use crate::ui::controller_setup;
-use crate::ui::menu;
+use crate::ui::menu::{self, Page};
 
 /// The flight controller's rate loop needs to run this fast to stay stable.
 const PHYSICS_HZ: f32 = 1000.0;
@@ -121,14 +121,16 @@ pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
             AppState::Menu => {
                 render_menu_backdrop(app, frame_time);
                 let controller = app.gamepad.as_ref().filter(|gp| gp.connected).map(|gp| gp.name.as_str());
+                app.menu.tick(frame_time, controller.is_some());
                 let view = menu::MenuView {
-                    selection: app.menu_selection,
-                    options: MENU_OPTIONS,
+                    state: &app.menu,
                     drone_label: app.drone_label(),
                     drone_summary: app.drone_summary(),
                     map: app.scene.seed,
+                    has_previous_map: !app.map_history.is_empty(),
                     muted: app.muted,
                     render_mode: app.render_mode,
+                    kitty_supported: app.kitty_supported,
                     controller,
                 };
                 menu::render_menu(&mut app.framebuffer, &view);
@@ -139,12 +141,24 @@ pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
                 render_frame(terminal, app, size)?;
             }
             AppState::ControllerSetup => {
-                let radio = app.gamepad.as_ref().filter(|gp| gp.connected).map(|gp| controller_setup::Radio {
-                    channels: &gp.channels,
-                    saved: gp.sticks_through(&gp.mapping),
-                    found: gp.sticks_through(&app.setup.mapping()),
-                });
-                controller_setup::render(&mut app.framebuffer, &app.setup, radio.as_ref());
+                render_menu_backdrop(app, frame_time);
+                let gamepad = app.gamepad.as_ref().filter(|gp| gp.connected);
+                app.menu.tick(frame_time, gamepad.is_some());
+                app.setup_flash.tick(frame_time, &app.setup);
+                let view = controller_setup::SetupView {
+                    wizard: &app.setup,
+                    radio: gamepad.map(|gp| controller_setup::Radio {
+                        channels: &gp.channels,
+                        saved: gp.sticks_through(&gp.mapping),
+                        found: gp.sticks_through(&app.setup.mapping()),
+                    }),
+                    controller: gamepad.map(|gp| gp.name.as_str()),
+                    radio_changed: app.menu.radio_changed(),
+                    radio_hints: gamepad.is_some() && !app.menu.keyboard_last,
+                    flash: &app.setup_flash,
+                    render_mode: app.render_mode,
+                };
+                controller_setup::render(&mut app.framebuffer, &view);
                 render_frame(terminal, app, size)?;
             }
         }
@@ -198,56 +212,187 @@ fn handle_menu_input(app: &mut App) {
     if pressed(app, &[KeyCode::Right, KeyCode::Char('l'), KeyCode::Char('d')]) {
         change = 1;
     }
-    let mut enter = app.input.was_pressed(KeyCode::Enter);
+    let mut enter = pressed(app, &[KeyCode::Enter, KeyCode::Char(' ')]);
+    let back = pressed(app, &[KeyCode::Esc, KeyCode::Backspace, KeyCode::Char('q')]);
+    let next_drone = app.input.was_pressed(KeyCode::Char('n'));
+    let music_key = app.input.was_pressed(KeyCode::Char('m'));
+    let screen_key = app.input.was_pressed(KeyCode::Tab);
+    let digits: String = app
+        .input
+        .pressed
+        .iter()
+        .filter_map(|k| match k {
+            KeyCode::Char(c) if c.is_ascii_digit() => Some(*c),
+            _ => None,
+        })
+        .collect();
+    if !app.input.pressed.is_empty() {
+        app.menu.keyboard_last = true;
+    }
 
     // The radio steps through the menu with the right stick: pitch forward
     // is up, roll moves left and right. Any button or switch is enter.
     if let Some(gp) = app.gamepad.as_ref().filter(|gp| gp.connected) {
-        let [up_down, left_right] = &mut app.menu_stick_held;
-        vertical = match stick_step(gp.sticks.pitch, up_down) {
-            0 => vertical,
-            step => step,
-        };
-        change = match stick_step(gp.sticks.roll, left_right) {
-            0 => change,
-            step => step,
-        };
+        let [up_down, left_right] = &mut app.menu.stick_held;
+        let stick_v = stick_step(gp.sticks.pitch, up_down);
+        let stick_h = stick_step(gp.sticks.roll, left_right);
+        if stick_v != 0 || stick_h != 0 || gp.button_pressed {
+            app.menu.keyboard_last = false;
+        }
+        if stick_v != 0 {
+            vertical = stick_v;
+        }
+        if stick_h != 0 {
+            change = stick_h;
+        }
         enter |= gp.button_pressed;
     }
 
-    let count = MENU_OPTIONS.len() as i32;
-    app.menu_selection = (app.menu_selection as i32 + vertical).clamp(0, count - 1) as usize;
-
-    if app.input.was_pressed(KeyCode::Char('n')) {
-        app.next_drone();
+    // Typing a map seed takes the keyboard until it is loaded or dropped.
+    // Moving up or down drops it too.
+    if app.menu.map_entry.is_some() && vertical == 0 {
+        type_map_number(app);
+        return;
     }
 
-    match MENU_OPTIONS[app.menu_selection] {
+    app.menu.step(vertical);
+
+    // Shortcuts that work from anywhere in the menu. When the row they
+    // change is on screen it lights up, otherwise a notice says what
+    // happened.
+    if next_drone {
+        app.next_drone();
+        show_change(app, MenuOption::Drone, 1, format!("DRONE {}", app.drone_label()));
+    }
+    if music_key {
+        toggle_music(app);
+        let notice = if app.muted { "MUSIC OFF" } else { "MUSIC ON" };
+        show_change(app, MenuOption::Music, 1, notice.into());
+    }
+    if screen_key {
+        switch_screen(app, 1);
+    }
+
+    if back {
+        // Back leaves the settings page. On the main page it only moves the
+        // cursor to QUIT, which still wants a press to go.
+        match app.menu.page {
+            Page::Settings => app.menu.open(Page::Main),
+            Page::Main => app.menu.select(MenuOption::Quit),
+        }
+        return;
+    }
+
+    let option = app.menu.selected();
+    match option {
         MenuOption::Fly if enter => {
             app.reset();
             app.state = AppState::Flying;
             app.needs_clear = true;
         }
-        MenuOption::Drone if change < 0 => app.previous_drone(),
-        MenuOption::Drone if change > 0 || enter => app.next_drone(),
-        MenuOption::Map if change != 0 || enter => app.new_map(),
-        MenuOption::Controller if enter => {
+        MenuOption::Drone if change < 0 => {
+            app.previous_drone();
+            app.menu.changed(option, -1);
+        }
+        MenuOption::Drone if change > 0 || enter => {
+            app.next_drone();
+            app.menu.changed(option, 1);
+        }
+        MenuOption::Map if !digits.is_empty() => {
+            app.menu.map_entry = Some(String::new());
+            type_map_number(app);
+        }
+        MenuOption::Map if change < 0 => {
+            if app.previous_map() {
+                app.menu.changed(option, -1);
+            } else {
+                app.menu.notify("NO EARLIER SEED YET");
+            }
+        }
+        MenuOption::Map if change > 0 || enter => {
+            app.new_map();
+            app.menu.changed(option, 1);
+        }
+        MenuOption::Settings if enter || change > 0 => app.menu.open(Page::Settings),
+        MenuOption::Quit if enter => app.running = false,
+        MenuOption::Radio if enter || change > 0 => {
             let connected = app.gamepad.as_ref().is_some_and(|gp| gp.connected);
             app.setup = Wizard::new(connected);
             app.state = AppState::ControllerSetup;
             app.needs_clear = true;
         }
         MenuOption::Music if change != 0 || enter => {
-            app.muted = !app.muted;
-            // Unmuting restarts the music at the top of the next frame.
-            if let Some(sound) = app.sound.as_mut().filter(|_| app.muted) {
-                sound.stop();
-            }
+            toggle_music(app);
+            app.menu.changed(option, if change == 0 { 1 } else { change });
         }
-        MenuOption::Screen if change != 0 || enter => app.toggle_render_mode(),
-        MenuOption::Quit if enter => app.running = false,
+        MenuOption::Screen if change != 0 || enter => switch_screen(app, if change == 0 { 1 } else { change }),
+        MenuOption::Back if enter || change < 0 => app.menu.open(Page::Main),
         _ => {}
     }
+}
+
+/// Feed this frame's keys to the map seed being typed. Enter loads it,
+/// Esc drops it and backspace takes off a digit.
+fn type_map_number(app: &mut App) {
+    let keys = app.input.pressed.clone();
+    let Some(entry) = app.menu.map_entry.as_mut() else { return };
+    for key in keys {
+        match key {
+            KeyCode::Char(c) if c.is_ascii_digit() && entry.len() < menu::MAP_DIGITS => entry.push(c),
+            KeyCode::Backspace => {
+                entry.pop();
+                if entry.is_empty() {
+                    app.menu.map_entry = None;
+                    return;
+                }
+            }
+            KeyCode::Esc | KeyCode::Char('q') => {
+                app.menu.map_entry = None;
+                return;
+            }
+            KeyCode::Enter => {
+                let seed = entry.parse::<u32>().ok();
+                app.menu.map_entry = None;
+                if let Some(seed) = seed {
+                    if app.open_map(seed) {
+                        app.menu.changed(MenuOption::Map, 1);
+                    }
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Light up `option` if it is on the page showing, else put up `notice`.
+fn show_change(app: &mut App, option: MenuOption, dir: i32, notice: String) {
+    if app.menu.page.options().contains(&option) {
+        app.menu.changed(option, dir);
+    } else {
+        app.menu.notify(notice);
+    }
+}
+
+fn toggle_music(app: &mut App) {
+    app.muted = !app.muted;
+    // Unmuting restarts the music at the top of the next frame.
+    if let Some(sound) = app.sound.as_mut().filter(|_| app.muted) {
+        sound.stop();
+    }
+}
+
+fn switch_screen(app: &mut App, dir: i32) {
+    if !app.kitty_supported {
+        app.menu.notify("NO KITTY GRAPHICS HERE");
+        return;
+    }
+    app.toggle_render_mode();
+    let notice = match app.render_mode {
+        RenderMode::Kitty => "SCREEN KITTY",
+        RenderMode::HalfBlock => "SCREEN BLOCKS",
+    };
+    show_change(app, MenuOption::Screen, dir, notice.into());
 }
 
 /// The course seen from a camera flying round the race line, for behind the
@@ -285,6 +430,7 @@ fn render_menu_backdrop(app: &mut App, frame_time: f32) {
 fn handle_flying_input(app: &mut App, frame_time: f32, _accumulator: &mut f32) {
     if app.input.was_pressed(KeyCode::Esc) || app.input.was_pressed(KeyCode::Char('q')) {
         app.state = AppState::Menu;
+        app.menu.open(Page::Main);
         app.needs_clear = true;
         return;
     }
@@ -369,6 +515,13 @@ fn run_flying_frame(app: &mut App, accumulator: &mut f32) {
 }
 
 fn handle_setup_input(app: &mut App, frame_time: f32) {
+    // Word the hints for whichever was used last, as in the menu.
+    if !app.input.pressed.is_empty() {
+        app.menu.keyboard_last = true;
+    }
+    if app.gamepad.as_ref().is_some_and(|gp| gp.connected && gp.button_pressed) {
+        app.menu.keyboard_last = false;
+    }
     let back = app.input.was_pressed(KeyCode::Esc) || app.input.was_pressed(KeyCode::Char('q'));
     if back {
         app.state = AppState::Menu;

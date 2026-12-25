@@ -7,6 +7,8 @@ use crate::physics::world::PhysicsWorld;
 use crate::physics::profile::{self, PROFILES};
 use crate::render::framebuffer::Framebuffer;
 use crate::render::terminal::{KittyEncoder, RenderMode};
+use crate::ui::controller_setup::SetupFlash;
+use crate::ui::menu::MenuState;
 use crate::world::scene::Scene;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -16,26 +18,39 @@ pub enum AppState {
     ControllerSetup,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum MenuOption {
     Fly,
     Drone,
     Map,
-    Controller,
+    Settings,
+    Quit,
+    Radio,
     Music,
     Screen,
-    Quit,
+    Back,
 }
 
-pub const MENU_OPTIONS: &[MenuOption] = &[
+/// The first page: what you pick before a flight, in the order you want it.
+pub const MAIN_OPTIONS: &[MenuOption] = &[
     MenuOption::Fly,
     MenuOption::Drone,
     MenuOption::Map,
-    MenuOption::Controller,
-    MenuOption::Music,
-    MenuOption::Screen,
+    MenuOption::Settings,
     MenuOption::Quit,
 ];
+
+/// Things you set once and then leave alone.
+pub const SETTINGS_OPTIONS: &[MenuOption] = &[
+    MenuOption::Radio,
+    MenuOption::Music,
+    MenuOption::Screen,
+    MenuOption::Back,
+];
+
+/// How many earlier maps the menu remembers, so one you rolled past can be
+/// brought back.
+const MAP_HISTORY: usize = 32;
 
 pub struct App {
     /// Snapshot of the drone after the last physics step, for the camera and HUD.
@@ -59,13 +74,15 @@ pub struct App {
     pub flight_time: f32,
     pub running: bool,
     pub state: AppState,
-    pub menu_selection: usize,
+    /// Page, cursor and feedback of the menu.
+    pub menu: MenuState,
+    /// Numbers of earlier maps, newest last.
+    pub map_history: Vec<u32>,
     /// Distance along the race line of the camera behind the menu, m.
     pub menu_camera_s: f32,
-    /// Whether the radio stick is still pushed from the last menu step, up
-    /// and down then left and right, so one push makes one step.
-    pub menu_stick_held: [bool; 2],
     pub setup: Wizard,
+    /// Lights up each stick on the setup screen as it is found.
+    pub setup_flash: SetupFlash,
     pub needs_clear: bool,
     pub kitty_supported: bool,
     pub sound: Option<SoundManager>,
@@ -98,10 +115,11 @@ impl App {
             flight_time: 0.0,
             running: true,
             state: AppState::Menu,
-            menu_selection: 0,
+            menu: MenuState::new(),
+            map_history: Vec::new(),
             menu_camera_s: 0.0,
-            menu_stick_held: [false; 2],
             setup: Wizard::new(false),
+            setup_flash: SetupFlash::new(),
             needs_clear: false,
             kitty_supported,
             sound: SoundManager::new(),
@@ -148,7 +166,37 @@ impl App {
 
     /// Swap in a new random course and put the drone on its start.
     pub fn new_map(&mut self) {
-        self.scene = crate::world::procedural::random_course();
+        self.remember_map();
+        self.load_map(crate::world::procedural::random_course());
+    }
+
+    /// Load the course with a given number. Returns false if it was already
+    /// the one loaded.
+    pub fn open_map(&mut self, seed: u32) -> bool {
+        if seed == self.scene.seed {
+            return false;
+        }
+        self.remember_map();
+        self.load_map(crate::world::procedural::course(seed));
+        true
+    }
+
+    /// Go back to the map before this one. Returns false if there is none.
+    pub fn previous_map(&mut self) -> bool {
+        let Some(seed) = self.map_history.pop() else { return false };
+        self.load_map(crate::world::procedural::course(seed));
+        true
+    }
+
+    fn remember_map(&mut self) {
+        if self.map_history.len() == MAP_HISTORY {
+            self.map_history.remove(0);
+        }
+        self.map_history.push(self.scene.seed);
+    }
+
+    fn load_map(&mut self, scene: Scene) {
+        self.scene = scene;
         self.menu_camera_s = 0.0;
         self.reset();
     }
