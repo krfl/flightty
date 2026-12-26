@@ -200,13 +200,14 @@ fn handle_menu_input(app: &mut App) {
     let pressed = |app: &App, keys: &[KeyCode]| keys.iter().any(|&k| app.input.was_pressed(k));
     let mut vertical = 0;
     let mut change = 0;
-    if pressed(app, &[KeyCode::Up, KeyCode::Char('i'), KeyCode::Char('w')]) {
+    // Arrows, WASD and vim's HJKL all move the same way.
+    if pressed(app, &[KeyCode::Up, KeyCode::Char('k'), KeyCode::Char('w')]) {
         vertical = -1;
     }
-    if pressed(app, &[KeyCode::Down, KeyCode::Char('k'), KeyCode::Char('s')]) {
+    if pressed(app, &[KeyCode::Down, KeyCode::Char('j'), KeyCode::Char('s')]) {
         vertical = 1;
     }
-    if pressed(app, &[KeyCode::Left, KeyCode::Char('j'), KeyCode::Char('a')]) {
+    if pressed(app, &[KeyCode::Left, KeyCode::Char('h'), KeyCode::Char('a')]) {
         change = -1;
     }
     if pressed(app, &[KeyCode::Right, KeyCode::Char('l'), KeyCode::Char('d')]) {

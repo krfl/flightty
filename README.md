@@ -39,7 +39,7 @@ A physics-based FPV drone simulator that runs in the terminal. Written in Rust.
 | `Tab` | Toggle render mode |
 | `Esc` | Back to menu |
 
-In the menu the arrow keys (or `W`/`S` and `A`/`D`) move and change values and `Enter` picks. On Map Seed, right rolls a new map, left brings back the last one and typing digits then `Enter` loads that seed. `N` changes the drone, `M` toggles music and `Tab` switches render mode from anywhere in the menu. `Esc` leaves Settings.
+In the menu the arrow keys, `W`/`A`/`S`/`D` or vim's `H`/`J`/`K`/`L` move and change values and `Enter` picks. On Map Seed, right rolls a new map, left brings back the last one and typing digits then `Enter` loads that seed. `N` changes the drone, `M` toggles music and `Tab` switches render mode from anywhere in the menu. `Esc` leaves Settings.
 
 ### Radio Controller / Gamepad
 
