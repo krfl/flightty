@@ -556,6 +556,7 @@ fn action_hints(view: &MenuView, row: &Row) -> Vec<Hint> {
             let mut v = vec![hint(both, if view.muted { "TURN ON" } else { "TURN OFF" })];
             if !radio {
                 v.push(hint("M", "ANY TIME"));
+                v.push(hint("[ ]", "TRACK"));
             }
             v
         }

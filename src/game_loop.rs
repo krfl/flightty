@@ -6,7 +6,6 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
 use crate::app::{App, AppState, MenuOption};
-use crate::audio::music::Track;
 use crate::input::gamepad::GamepadInput;
 use crate::render::camera;
 use crate::render::framebuffer::Color;
@@ -80,14 +79,19 @@ pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
         let size = terminal.size()?;
         app.resize_framebuffer(size.width, size.height);
 
-        // State dispatch
-        // Music follows state (unless muted)
+        // Keep the music going unless it is muted.
         if !app.muted {
             if let Some(ref mut sound) = app.sound {
-                match app.state {
-                    AppState::Menu | AppState::ControllerSetup => sound.play(Track::Menu),
-                    AppState::Flying => sound.play(Track::Flight),
-                }
+                sound.play();
+            }
+        }
+        // A track that starts on its own gets its name shown briefly, unless
+        // the HUD has been turned off.
+        if let Some(n) = app.sound.as_mut().and_then(|s| s.take_started()) {
+            match app.state {
+                AppState::Menu => app.menu.notify(format!("TRACK {n}")),
+                AppState::Flying if app.hud.visible => app.hud.notify(format!("TRACK {n}")),
+                _ => {}
             }
         }
 
@@ -217,6 +221,7 @@ fn handle_menu_input(app: &mut App) {
     let back = pressed(app, &[KeyCode::Esc, KeyCode::Backspace, KeyCode::Char('q')]);
     let next_drone = app.input.was_pressed(KeyCode::Char('n'));
     let music_key = app.input.was_pressed(KeyCode::Char('m'));
+    let track_key = track_key(app);
     let screen_key = app.input.was_pressed(KeyCode::Tab);
     let digits: String = app
         .input
@@ -269,6 +274,11 @@ fn handle_menu_input(app: &mut App) {
         toggle_music(app);
         let notice = if app.muted { "MUSIC OFF" } else { "MUSIC ON" };
         show_change(app, MenuOption::Music, 1, notice.into());
+    }
+    if let Some(forward) = track_key {
+        if let Some(notice) = skip_track(app, forward) {
+            app.menu.notify(notice);
+        }
     }
     if screen_key {
         switch_screen(app, 1);
@@ -377,10 +387,38 @@ fn show_change(app: &mut App, option: MenuOption, dir: i32, notice: String) {
 
 fn toggle_music(app: &mut App) {
     app.muted = !app.muted;
-    // Unmuting restarts the music at the top of the next frame.
+    crate::audio::music::save_muted(app.muted);
+    // Turning it back on carries on from the same spot at the top of the
+    // next frame.
     if let Some(sound) = app.sound.as_mut().filter(|_| app.muted) {
-        sound.stop();
+        sound.pause();
     }
+}
+
+/// `[` for the track before and `]` for the next one, as `Some(forward)`.
+fn track_key(app: &App) -> Option<bool> {
+    if app.input.was_pressed(KeyCode::Char(']')) {
+        Some(true)
+    } else if app.input.was_pressed(KeyCode::Char('[')) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Change track and say which one is on. With the music off it stays put
+/// and says so, so the key press still gets an answer.
+fn skip_track(app: &mut App, forward: bool) -> Option<String> {
+    if app.muted {
+        return Some("MUSIC OFF".into());
+    }
+    let sound = app.sound.as_mut()?;
+    if forward {
+        sound.next();
+    } else {
+        sound.previous();
+    }
+    sound.take_started().map(|n| format!("TRACK {n}"))
 }
 
 fn switch_screen(app: &mut App, dir: i32) {
@@ -456,6 +494,17 @@ fn handle_flying_input(app: &mut App, frame_time: f32, _accumulator: &mut f32) {
     // HUD off and on
     if app.input.was_pressed(KeyCode::Char('v')) {
         app.hud.toggle();
+    }
+
+    // Music on and off, and the track before or after
+    if app.input.was_pressed(KeyCode::Char('m')) {
+        toggle_music(app);
+        app.hud.notify(if app.muted { "MUSIC OFF" } else { "MUSIC ON" });
+    }
+    if let Some(forward) = track_key(app) {
+        if let Some(notice) = skip_track(app, forward) {
+            app.hud.notify(notice);
+        }
     }
 
     // Update sticks: gamepad priority

@@ -124,7 +124,7 @@ impl App {
             needs_clear: false,
             kitty_supported,
             sound: SoundManager::new(),
-            muted: false,
+            muted: crate::audio::music::load_muted(),
             flight_controls_armed: false,
             hud: HudState::new(),
         }

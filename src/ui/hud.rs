@@ -21,7 +21,7 @@ use crate::render::terminal::RenderMode;
 use crate::ui::kit::*;
 use crate::world::procedural::Feature;
 
-/// How long "HUD ON" or "HUD OFF" shows after `V`, s.
+/// How long a notice such as "HUD OFF" or "TRACK 3" shows, s.
 const NOTICE_TIME: f32 = 1.8;
 /// How long ARMED stays up after the radio arms, s.
 const ARMED_TIME: f32 = 1.2;
@@ -45,7 +45,10 @@ const LINE: i32 = TINY_HEIGHT + 2;
 /// physics doesn't hand out ready made.
 pub struct HudState {
     pub visible: bool,
-    since_toggle: f32,
+    /// A short message top middle, such as "HUD OFF" or "TRACK 3", and how
+    /// long it has been up, s.
+    notice: String,
+    since_notice: f32,
     since_drone: f32,
     /// Velocity at the start of the frame and the physics time run since,
     /// for the acceleration.
@@ -74,7 +77,8 @@ impl HudState {
     pub fn new() -> Self {
         Self {
             visible: true,
-            since_toggle: NOTICE_TIME,
+            notice: String::new(),
+            since_notice: NOTICE_TIME,
             since_drone: DRONE_FLASH,
             frame_velocity: Vector3::zeros(),
             frame_time: 0.0,
@@ -97,7 +101,8 @@ impl HudState {
     pub fn reset(&mut self) {
         *self = Self {
             visible: self.visible,
-            since_toggle: self.since_toggle,
+            notice: std::mem::take(&mut self.notice),
+            since_notice: self.since_notice,
             since_drone: self.since_drone,
             ..Self::new()
         };
@@ -105,7 +110,13 @@ impl HudState {
 
     pub fn toggle(&mut self) {
         self.visible = !self.visible;
-        self.since_toggle = 0.0;
+        self.notify(if self.visible { "HUD ON" } else { "HUD OFF" });
+    }
+
+    /// Put up a short notice top middle. A new one replaces the last.
+    pub fn notify(&mut self, text: impl Into<String>) {
+        self.notice = text.into();
+        self.since_notice = 0.0;
     }
 
     /// Light up the drone's name.
@@ -131,7 +142,7 @@ impl HudState {
     /// `armed` is whether the sticks fly the drone: always with the
     /// keyboard, after throttle down with a radio.
     pub fn end_frame(&mut self, drone: &DroneState, sticks: &StickState, armed: bool, line: &[Point3<f32>], frame_time: f32) {
-        self.since_toggle += frame_time;
+        self.since_notice += frame_time;
         self.since_drone += frame_time;
         self.since_armed += frame_time;
         if armed && !self.was_armed {
@@ -315,6 +326,7 @@ pub fn render(fb: &mut Framebuffer, v: &HudView) {
 
     let instruments = phase == Phase::Flying && v.hud.visible;
     let mut chip_left = w / 3;
+    let mut timer_end = 0;
     if instruments {
         // The marker goes over the crosshair, since flying the line puts
         // them in the same place.
@@ -322,7 +334,8 @@ pub fn render(fb: &mut Framebuffer, v: &HudView) {
         path_marker(&mut c, v, &f);
         flight_data(&mut c, v, &f);
         sticks(&mut c, v, &f);
-        chip_left = timer(&mut c, v, &f) + 6;
+        timer_end = timer(&mut c, v, &f);
+        chip_left = timer_end + 6;
     }
 
     // The radio chip shows whenever anything else does, and always for a
@@ -346,12 +359,13 @@ pub fn render(fb: &mut Framebuffer, v: &HudView) {
         card(&mut c, v, &f, phase);
     }
 
-    // "HUD ON" or "HUD OFF", top middle, for a moment after `V`.
-    if v.hud.since_toggle < NOTICE_TIME {
-        let k = v.hud.since_toggle / NOTICE_TIME;
-        let text = if v.hud.visible { "HUD ON" } else { "HUD OFF" };
+    // The notice, top middle, fading out. On a narrow screen it starts after
+    // the timer instead of running into it.
+    if v.hud.since_notice < NOTICE_TIME && !v.hud.notice.is_empty() {
+        let k = v.hud.since_notice / NOTICE_TIME;
+        let text = v.hud.notice.as_str();
         let tw = Size::Tiny.width(text);
-        let x = (w - tw) / 2;
+        let x = ((w - tw) / 2).max(timer_end + 4);
         soften(&mut c, x, f.top, tw, TINY_HEIGHT, 0.5);
         c.tiny(text, x, f.top, ACCENT.lerp(LABEL, k * k));
     }

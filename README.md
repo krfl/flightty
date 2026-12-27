@@ -19,7 +19,7 @@ A physics-based FPV drone simulator that runs in the terminal. Written in Rust.
 - **Collision detection**: the drone hits the real shape of everything on the course, turned the way it is drawn. Slow contact bounces and tumbles, fast contact crashes
 - **HUD**: drawn in the menu's look and kept small and to the edges so the middle stays open for gates. It shows the time since takeoff, the drone's name, throttle, speed, altitude, g load and both sticks, with a small crosshair and an amber diamond on the race line ahead that settles into the next gate's opening, or an arrow at the side when it is off to a side or behind. `V` turns it off and on. On the pad, before a radio arms and after a crash, a card in the middle says what is going on and the strip along the bottom shows the keys to carry on
 - **Sky gradient and fog**: horizon-to-zenith sky gradient with distance-based fog
-- **Music**: an embedded Ogg Vorbis soundtrack with a mute toggle
+- **Music**: an embedded Ogg Vorbis soundtrack. `[` and `]` change track, `M` pauses it and the game remembers whether it was off
 - **Near-plane clipping**: Sutherland-Hodgman triangle clipping for close-up rendering
 - **Frustum culling**: bounding sphere culling skips off-screen meshes
 - **Menu**: a camera flies the current map behind it. The first page picks the drone and the map seed, either rolling a new one, going back to the last one or typing one in. Radio setup, music and render mode live under Settings. A radio can drive the menu too, and a strip along the bottom names the keys or radio controls for the picked row
@@ -38,9 +38,11 @@ A physics-based FPV drone simulator that runs in the terminal. Written in Rust.
 | `N` | Next drone (also in the menu) |
 | `Tab` | Toggle render mode |
 | `V` | HUD off and on |
+| `M` | Music off and on (also in the menu) |
+| `[` / `]` | Previous / next track (also in the menu) |
 | `Esc` | Back to menu |
 
-In the menu the arrow keys, `W`/`A`/`S`/`D` or vim's `H`/`J`/`K`/`L` move and change values and `Enter` picks. On Map Seed, right rolls a new map, left brings back the last one and typing digits then `Enter` loads that seed. `N` changes the drone, `M` toggles music and `Tab` switches render mode from anywhere in the menu. `Esc` leaves Settings.
+In the menu the arrow keys, `W`/`A`/`S`/`D` or vim's `H`/`J`/`K`/`L` move and change values and `Enter` picks. On Map Seed, right rolls a new map, left brings back the last one and typing digits then `Enter` loads that seed. `N` changes the drone, `M` toggles music, `[` and `]` change track and `Tab` switches render mode from anywhere in the menu. `Esc` leaves Settings.
 
 ### Radio Controller / Gamepad
 

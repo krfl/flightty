@@ -1,6 +1,7 @@
 use rand::Rng;
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink};
 use std::io::BufReader;
+use std::time::Duration;
 
 /// The soundtrack, Ogg Vorbis encoded from the masters by
 /// scripts/encode-music.sh.
@@ -13,76 +14,111 @@ const TRACKS: [&[u8]; 6] = [
     include_bytes!("../../assets/music/06.ogg"),
 ];
 
+/// How far into a track "previous" goes back to the start of it instead of
+/// to the track before, like most music players.
+const RESTART_AFTER: Duration = Duration::from_secs(3);
+
 pub struct SoundManager {
     _stream: OutputStream,
-    _handle: OutputStreamHandle,
-    music_sink: Sink,
+    handle: OutputStreamHandle,
+    sink: Sink,
+    /// Index into `TRACKS` of the track playing, or the one to start next.
+    current: usize,
     playing: bool,
-    start_index: usize,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum Track {
-    #[allow(dead_code)]
-    None,
-    Menu,
-    Flight,
+    /// Set when a track starts, until the caller takes it to show its name.
+    /// The first track of a run starts quietly.
+    just_started: Option<usize>,
+    started_any: bool,
 }
 
 impl SoundManager {
     pub fn new() -> Option<Self> {
         let (stream, handle) = OutputStream::try_default().ok()?;
         let sink = Sink::try_new(&handle).ok()?;
-        sink.set_volume(0.3);
-        let start_index = rand::rng().random_range(0..TRACKS.len());
         Some(Self {
             _stream: stream,
-            _handle: handle,
-            music_sink: sink,
+            handle,
+            sink,
+            current: rand::rng().random_range(0..TRACKS.len()),
             playing: false,
-            start_index,
+            just_started: None,
+            started_any: false,
         })
     }
 
-    pub fn play(&mut self, _track: Track) {
-        if self.playing && !self.music_sink.empty() {
-            return;
-        }
-
+    /// Keep the music going. Call once a frame while it should be playing:
+    /// it starts the current track if nothing is playing, picks up where it
+    /// was after a pause and moves on to the next one when a track ends.
+    pub fn play(&mut self) {
         if !self.playing {
-            self.music_sink.stop();
-            self.music_sink = Sink::try_new(&self._handle).unwrap();
-            self.music_sink.set_volume(0.3);
-
-            // Queue every track to play in turn, then repeat
-            self.append_playlist();
-            self.music_sink.play();
-            self.playing = true;
-        }
-
-        // If sink is empty, the playlist finished. Restart it.
-        if self.music_sink.empty() {
-            self.append_playlist();
+            self.start();
+        } else if self.sink.is_paused() {
+            self.sink.play();
+        } else if self.sink.empty() {
+            self.current = (self.current + 1) % TRACKS.len();
+            self.start();
         }
     }
 
-    fn append_playlist(&self) {
-        // Play all tracks starting from the random start index, wrapping around
-        for i in 0..TRACKS.len() {
-            let idx = (self.start_index + i) % TRACKS.len();
-            let cursor = std::io::Cursor::new(TRACKS[idx]);
-            let reader = BufReader::new(cursor);
-            if let Ok(source) = Decoder::new(reader) {
-                self.music_sink.append(source);
-            }
-        }
+    /// Skip to the next track.
+    pub fn next(&mut self) {
+        self.current = (self.current + 1) % TRACKS.len();
+        self.start();
     }
 
-    pub fn stop(&mut self) {
-        self.music_sink.stop();
-        self.music_sink = Sink::try_new(&self._handle).unwrap();
-        self.playing = false;
+    /// Go back to the start of this track, or to the track before if this
+    /// one has only just begun.
+    pub fn previous(&mut self) {
+        // How far the track has played, so time spent paused doesn't count.
+        if !self.playing || self.sink.get_pos() < RESTART_AFTER {
+            self.current = (self.current + TRACKS.len() - 1) % TRACKS.len();
+        }
+        self.start();
     }
+
+    /// Hold the music where it is. `play` carries on from there.
+    pub fn pause(&mut self) {
+        self.sink.pause();
+    }
+
+    /// The number of a track that has just started, counting from 1, once.
+    pub fn take_started(&mut self) -> Option<usize> {
+        self.just_started.take()
+    }
+
+    fn start(&mut self) {
+        // A fresh sink drops whatever was queued, so a skip cuts over at once.
+        self.sink.stop();
+        if let Ok(sink) = Sink::try_new(&self.handle) {
+            self.sink = sink;
+        }
+        self.sink.set_volume(0.3);
+        let cursor = std::io::Cursor::new(TRACKS[self.current]);
+        if let Ok(source) = Decoder::new(BufReader::new(cursor)) {
+            self.sink.append(source);
+        }
+        self.sink.play();
+        self.playing = true;
+        if self.started_any {
+            self.just_started = Some(self.current + 1);
+        }
+        self.started_any = true;
+    }
+}
+
+/// Where the music on or off setting is kept between runs.
+const MUTE_FILE: &str = "music.conf";
+
+/// Whether the music was turned off last time.
+pub fn load_muted() -> bool {
+    let path = crate::input::gamepad::config_path().join(MUTE_FILE);
+    std::fs::read_to_string(path).is_ok_and(|s| s.trim() == "off")
+}
+
+pub fn save_muted(muted: bool) {
+    let dir = crate::input::gamepad::config_path();
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join(MUTE_FILE), if muted { "off" } else { "on" });
 }
 
 #[cfg(test)]
