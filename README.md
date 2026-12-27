@@ -19,7 +19,7 @@ A physics-based FPV drone simulator that runs in the terminal. Written in Rust.
 - **Collision detection**: the drone hits the real shape of everything on the course, turned the way it is drawn. Slow contact bounces and tumbles, fast contact crashes
 - **HUD**: drawn in the menu's look and kept small and to the edges so the middle stays open for gates. It shows the time since takeoff, the drone's name, throttle, speed, altitude, g load and both sticks, with a small crosshair and an amber diamond on the race line ahead that settles into the next gate's opening, or an arrow at the side when it is off to a side or behind. `V` turns it off and on. On the pad, before a radio arms and after a crash, a card in the middle says what is going on and the strip along the bottom shows the keys to carry on
 - **Sky gradient and fog**: horizon-to-zenith sky gradient with distance-based fog
-- **Music**: embedded MP3 soundtrack with mute toggle
+- **Music**: an embedded Ogg Vorbis soundtrack with a mute toggle
 - **Near-plane clipping**: Sutherland-Hodgman triangle clipping for close-up rendering
 - **Frustum culling**: bounding sphere culling skips off-screen meshes
 - **Menu**: a camera flies the current map behind it. The first page picks the drone and the map seed, either rolling a new one, going back to the last one or typing one in. Radio setup, music and render mode live under Settings. A radio can drive the menu too, and a strip along the bottom names the keys or radio controls for the picked row
@@ -65,6 +65,8 @@ cargo run --release
 ## Music
 
 Music crafted specifically for this game.
+
+The masters are kept out of git. To change a track, put the WAV in `assets/music` as `Track N.wav` and run `scripts/encode-music.sh`, which needs `oggenc` from vorbis-tools. It writes the `NN.ogg` files the game embeds. A new track also needs a line in `TRACKS` in `src/audio/music.rs` and the length of `TRACKS` raised by one.
 
 ## Dependencies
 

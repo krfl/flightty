@@ -2,10 +2,15 @@ use rand::Rng;
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink};
 use std::io::BufReader;
 
-const TRACKS: [&[u8]; 3] = [
-    include_bytes!("../../assets/music/01.mp3"),
-    include_bytes!("../../assets/music/02.mp3"),
-    include_bytes!("../../assets/music/03.mp3"),
+/// The soundtrack, Ogg Vorbis encoded from the masters by
+/// scripts/encode-music.sh.
+const TRACKS: [&[u8]; 6] = [
+    include_bytes!("../../assets/music/01.ogg"),
+    include_bytes!("../../assets/music/02.ogg"),
+    include_bytes!("../../assets/music/03.ogg"),
+    include_bytes!("../../assets/music/04.ogg"),
+    include_bytes!("../../assets/music/05.ogg"),
+    include_bytes!("../../assets/music/06.ogg"),
 ];
 
 pub struct SoundManager {
@@ -49,7 +54,7 @@ impl SoundManager {
             self.music_sink = Sink::try_new(&self._handle).unwrap();
             self.music_sink.set_volume(0.3);
 
-            // Queue both tracks to play sequentially, then repeat
+            // Queue every track to play in turn, then repeat
             self.append_playlist();
             self.music_sink.play();
             self.playing = true;
@@ -77,5 +82,25 @@ impl SoundManager {
         self.music_sink.stop();
         self.music_sink = Sink::try_new(&self._handle).unwrap();
         self.playing = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TRACKS;
+    use rodio::{Decoder, Source};
+    use std::io::{BufReader, Cursor};
+
+    #[test]
+    fn every_track_decodes_to_sound() {
+        for (i, bytes) in TRACKS.iter().enumerate() {
+            let source = Decoder::new(BufReader::new(Cursor::new(*bytes)))
+                .unwrap_or_else(|e| panic!("track {} won't decode: {e}", i + 1));
+            assert_eq!(source.channels(), 2, "track {}", i + 1);
+            assert_eq!(source.sample_rate(), 48_000, "track {}", i + 1);
+            // The first few seconds hold real sound, not just silence.
+            let loudest = source.take(48_000 * 2 * 5).map(|s| s.unsigned_abs()).max().unwrap_or(0);
+            assert!(loudest > 1000, "track {} is silent at the start", i + 1);
+        }
     }
 }

@@ -11,7 +11,8 @@ rand = "0.9"
 base64 = "0.22"
 flate2 = "1"
 gilrs = "0.11"
-rodio = "0.20"
+# Only the Vorbis decoder, since the soundtrack is Ogg Vorbis.
+rodio = { version = "0.20", default-features = false, features = ["vorbis"] }
 rapier3d = "0.36"
 
 [target.'cfg(unix)'.dependencies]
