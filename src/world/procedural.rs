@@ -74,7 +74,7 @@ pub fn course(seed: u32) -> Scene {
     let mut b = Builder { rng, palette, meshes: Vec::new(), spots: Vec::new() };
 
     b.meshes.extend(primitives::ground_plane(200.0, 50, 8));
-    let flight_path = b.track(&line);
+    let (flight_path, gates) = b.track(&line);
     b.landmark(&line);
     b.freestyle_spots(&line);
     b.tree_line();
@@ -86,7 +86,7 @@ pub fn course(seed: u32) -> Scene {
     let pad = Frame::along(start, dir);
     b.pad(&pad, 1.5, 1.5);
     let facing = UnitQuaternion::from_axis_angle(&Vector3::y_axis(), (-dir.x).atan2(-dir.y));
-    Scene::finalize(b.meshes, Point3::new(start.x, 0.05, start.y), facing, flight_path, seed)
+    Scene::finalize(b.meshes, Point3::new(start.x, 0.05, start.y), facing, flight_path, gates, seed)
 }
 
 /// The race line on the ground: a smooth closed loop, stored as points about
@@ -194,8 +194,8 @@ impl Frame {
 }
 
 /// What stands at a gate position on the race line.
-#[derive(Clone, Copy)]
-enum Feature {
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Feature {
     Gate,
     Raised,
     Ladder,
@@ -325,15 +325,17 @@ impl Builder {
     // ─── The race line ───
 
     /// Gates and features along the line. Returns the path a drone takes
-    /// through them: one point per line point, at the height of the opening
-    /// at each gate and easing between gates.
-    fn track(&mut self, line: &RaceLine) -> Vec<Point3<f32>> {
+    /// through them, one point per line point, at the height of the opening
+    /// at each gate and easing between gates. Then where each feature is
+    /// along it and what it is.
+    fn track(&mut self, line: &RaceLine) -> (Vec<Point3<f32>>, Vec<(f32, Feature)>) {
         let usable = line.length() - 2.0 * START_STRAIGHT;
         let count = (usable / GATE_SPACING).floor() as usize + 1;
         let spacing = usable / (count - 1) as f32;
 
         let mut bag = Vec::new();
         let mut heights = vec![(0.0, START_HEIGHT)];
+        let mut gates = Vec::with_capacity(count);
         for i in 0..count {
             let s = START_STRAIGHT + i as f32 * spacing;
             let f = Frame::along(line.at(s), line.direction(s));
@@ -358,6 +360,7 @@ impl Builder {
             };
             let height = self.feature(&f, feature, color);
             heights.push((s, height));
+            gates.push((s, feature));
 
             // Slalom poles on the way to the next gate now and then.
             if i + 1 < count && self.rng.random_bool(0.35) {
@@ -371,7 +374,7 @@ impl Builder {
         }
         heights.push((line.length(), START_HEIGHT));
 
-        (0..line.points.len())
+        let path = (0..line.points.len())
             .map(|i| {
                 let s = i as f32;
                 let k = heights.iter().rposition(|&(hs, _)| hs <= s).unwrap();
@@ -382,7 +385,8 @@ impl Builder {
                 let p = line.points[i];
                 Point3::new(p.x, h0 + (h1 - h0) * ease, p.y)
             })
-            .collect()
+            .collect();
+        (path, gates)
     }
 
     /// Build one feature on the line. Returns the height the line goes

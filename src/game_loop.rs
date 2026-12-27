@@ -7,16 +7,14 @@ use ratatui::backend::CrosstermBackend;
 
 use crate::app::{App, AppState, MenuOption};
 use crate::audio::music::Track;
-use crate::input::controls::StickState;
 use crate::input::gamepad::GamepadInput;
-use crate::physics::drone::DroneState;
 use crate::render::camera;
-use crate::render::font;
-use crate::render::framebuffer::{Color, Framebuffer};
+use crate::render::framebuffer::Color;
 use crate::render::rasterizer;
 use crate::render::terminal::{self, FpvView, RenderMode};
 use crate::input::setup::{Step, Wizard};
 use crate::ui::controller_setup;
+use crate::ui::hud::{self, HudView, RadioArm};
 use crate::ui::menu::{self, Page};
 
 /// The flight controller's rate loop needs to run this fast to stay stable.
@@ -137,7 +135,9 @@ pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
                 render_frame(terminal, app, size)?;
             }
             AppState::Flying => {
-                run_flying_frame(app, &mut accumulator);
+                let connected = app.gamepad.as_ref().is_some_and(|gp| gp.connected);
+                app.menu.tick(frame_time, connected);
+                run_flying_frame(app, &mut accumulator, frame_time);
                 render_frame(terminal, app, size)?;
             }
             AppState::ControllerSetup => {
@@ -445,11 +445,17 @@ fn handle_flying_input(app: &mut App, frame_time: f32, _accumulator: &mut f32) {
     if app.input.was_pressed(KeyCode::Char('n')) {
         app.next_drone();
         app.reset();
+        app.hud.drone_changed();
     }
 
     // Render mode toggle
     if app.input.was_pressed(KeyCode::Tab) {
         app.toggle_render_mode();
+    }
+
+    // HUD off and on
+    if app.input.was_pressed(KeyCode::Char('v')) {
+        app.hud.toggle();
     }
 
     // Update sticks: gamepad priority
@@ -475,44 +481,53 @@ fn handle_flying_input(app: &mut App, frame_time: f32, _accumulator: &mut f32) {
     }
 }
 
-fn run_flying_frame(app: &mut App, accumulator: &mut f32) {
+fn run_flying_frame(app: &mut App, accumulator: &mut f32, frame_time: f32) {
     // Fixed timestep physics
+    app.hud.begin_frame(&app.drone);
     while *accumulator >= PHYSICS_DT {
+        app.hud.physics_step(&app.drone, PHYSICS_DT);
         app.physics.step(&app.config, &app.input.sticks, PHYSICS_DT);
         app.drone = app.physics.state();
-        if !app.drone.crashed {
-            app.flight_time += PHYSICS_DT;
-        }
         *accumulator -= PHYSICS_DT;
     }
+    let gamepad = app.gamepad.as_ref().filter(|gp| gp.connected);
+    let radio = gamepad.map(|gp| RadioArm {
+        armed: app.flight_controls_armed,
+        throttle: gp.sticks.throttle,
+        live: gp.throttle_live(),
+    });
+    let armed = radio.is_none_or(|r| r.armed);
+    app.hud.end_frame(&app.drone, &app.input.sticks, armed, &app.scene.race_line, frame_time);
 
     // Rasterize scene
     let view = camera::fpv_view_matrix(&app.drone, &app.config);
     let aspect = app.framebuffer.width as f32 / app.framebuffer.height as f32;
     let proj = camera::projection_matrix(app.config.camera_hfov_deg, aspect);
+    let view_proj = proj * view;
     rasterizer::render_scene(
         &mut app.framebuffer,
         &app.scene.meshes,
-        &(proj * view),
+        &view_proj,
         &app.drone.position,
         &mut app.raster_verts,
         &mut app.draw_order,
     );
 
-    // Pixel HUD
-    let drone_label = app.drone_label();
-    render_pixel_hud(
-        &mut app.framebuffer,
-        &app.input.sticks,
-        &app.drone,
-        app.flight_time,
-        app.gamepad
-            .as_ref()
-            .filter(|gp| gp.connected)
-            .map(|gp| gp.name.as_str()),
-        app.render_mode,
-        drone_label,
-    );
+    let view = HudView {
+        hud: &app.hud,
+        drone: &app.drone,
+        sticks: &app.input.sticks,
+        view_proj: &view_proj,
+        race_line: &app.scene.race_line,
+        gates: &app.scene.gates,
+        drone_label: app.drone_label(),
+        drone_summary: app.drone_summary(),
+        controller: gamepad.map(|gp| gp.name.as_str()),
+        radio_changed: app.menu.radio_changed(),
+        radio,
+        render_mode: app.render_mode,
+    };
+    hud::render(&mut app.framebuffer, &view);
 }
 
 fn handle_setup_input(app: &mut App, frame_time: f32) {
@@ -590,110 +605,4 @@ fn render_frame(
         }
     }
     Ok(())
-}
-
-/// Render HUD directly into the framebuffer as pixels.
-fn render_pixel_hud(
-    fb: &mut Framebuffer,
-    sticks: &StickState,
-    drone: &DroneState,
-    flight_time: f32,
-    gamepad_name: Option<&str>,
-    render_mode: RenderMode,
-    drone_label: &str,
-) {
-    let w = fb.width as i32;
-    let h = fb.height as i32;
-
-    // Scale font so it covers the same number of terminal cells in both modes.
-    // Kitty has 2x pixels per cell vs halfblock, so we multiply scale by px_w
-    // to compensate. This makes the font the same visual size on screen.
-    let (px_w, _) = render_mode.cell_pixels();
-    let base_scale = (w as u32 / 1600).clamp(1, 3);
-    let scale = base_scale * px_w;
-    let char_w = 8 * scale as i32;
-    let pad = scale as i32 * 2;
-
-    let white = Color::new(240, 240, 240);
-    let green = Color::new(80, 255, 80);
-    let yellow = Color::new(255, 255, 80);
-    let gray = Color::new(160, 160, 160);
-    let red = Color::new(255, 60, 60);
-    let cyan = Color::new(80, 220, 255);
-    let bg = Some(Color::new(15, 15, 15));
-
-    // Flight timer (top center)
-    let secs = flight_time as u32;
-    let timer = format!("{:02}:{:02}", secs / 60, secs % 60);
-    let tx = w / 2 - (timer.len() as i32 * char_w) / 2;
-    font::draw_string(fb, &timer, tx, pad, white, bg, scale);
-
-    // Drone name under the timer
-    let dx = w / 2 - (drone_label.len() as i32 * char_w) / 2;
-    font::draw_string(fb, drone_label, dx, pad + 8 * scale as i32 + 2, gray, bg, scale);
-
-    // Render mode (top right)
-    let mode_label = match render_mode {
-        RenderMode::HalfBlock => "BLOCK",
-        RenderMode::Kitty => "KITTY",
-    };
-    let mode_px = mode_label.len() as i32 * char_w;
-    font::draw_string(fb, mode_label, w - mode_px - pad, pad, gray, bg, scale);
-
-    // Controls / gamepad name (top left)
-    if let Some(name) = gamepad_name {
-        let label: String = name.chars().take(16).collect();
-        font::draw_string(fb, &label, pad, pad, cyan, bg, scale);
-    } else {
-        font::draw_string(fb, "W/S THR", pad, pad, gray, bg, scale);
-        font::draw_string(fb, "IJKL FLY", pad, pad + 8 * scale as i32 + 2, gray, bg, scale);
-    }
-
-    // Bottom row
-    let bot_y = h - 8 * scale as i32 - pad;
-
-    // Throttle (bottom left)
-    let throttle_pct = (sticks.throttle * 100.0) as u32;
-    let thr_str = format!("THR {:3}%", throttle_pct);
-    font::draw_string(fb, &thr_str, pad, bot_y, green, bg, scale);
-
-    // Altitude (bottom center)
-    let alt_str = format!("ALT {:.1}M", drone.position.y);
-    let ax = w / 2 - (alt_str.len() as i32 * char_w) / 2;
-    font::draw_string(fb, &alt_str, ax, bot_y, white, bg, scale);
-
-    // Speed (bottom right)
-    let spd_str = format!("{:.1} M/S", drone.velocity.norm());
-    let sx = w - spd_str.len() as i32 * char_w - pad;
-    font::draw_string(fb, &spd_str, sx, bot_y, yellow, bg, scale);
-
-    // Crosshair (center of screen)
-    let cx = w / 2;
-    let cy = h / 2;
-    let arm = (4 * px_w as i32).max(3); // length of each arm
-    let gap = (2 * px_w as i32).max(1); // gap in the center
-    let crosshair_color = Color::new(255, 255, 255);
-
-    // Horizontal arms
-    for x in (cx - arm - gap)..=(cx - gap) {
-        if x >= 0 && x < w { fb.color[(cy * w + x) as usize] = crosshair_color; }
-    }
-    for x in (cx + gap)..=(cx + arm + gap) {
-        if x >= 0 && x < w { fb.color[(cy * w + x) as usize] = crosshair_color; }
-    }
-    // Vertical arms
-    for y in (cy - arm - gap)..=(cy - gap) {
-        if y >= 0 && y < h { fb.color[(y * w + cx) as usize] = crosshair_color; }
-    }
-    for y in (cy + gap)..=(cy + arm + gap) {
-        if y >= 0 && y < h { fb.color[(y * w + cx) as usize] = crosshair_color; }
-    }
-
-    // Crashed indicator
-    if drone.crashed {
-        let msg = "CRASHED - PRESS R";
-        let cx = w / 2 - (msg.len() as i32 * char_w) / 2;
-        let cy = h / 2 - 4 * scale as i32;
-        font::draw_string(fb, msg, cx, cy, red, Some(Color::new(40, 0, 0)), scale);
-    }
 }

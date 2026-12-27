@@ -211,3 +211,91 @@ pub fn draw_small(fb: &mut Framebuffer, text: &str, mut x: i32, y: i32, color: C
         x += SMALL_ADVANCE * s;
     }
 }
+
+/// Width of one character in the tiny font, including the gap after it.
+pub const TINY_ADVANCE: i32 = 4;
+/// Height of the tiny font.
+pub const TINY_HEIGHT: i32 = 5;
+
+/// A 3x5 font for the flight HUD, about two thirds the size of the small
+/// one, for numbers and labels that should stay out of the way. Each row
+/// uses the low three bits, the highest of them on the left.
+const TINY: [([u8; 5], char); 52] = [
+    ([0b111,0b101,0b101,0b101,0b111], '0'),
+    ([0b010,0b110,0b010,0b010,0b111], '1'),
+    ([0b111,0b001,0b111,0b100,0b111], '2'),
+    ([0b111,0b001,0b011,0b001,0b111], '3'),
+    ([0b101,0b101,0b111,0b001,0b001], '4'),
+    ([0b111,0b100,0b111,0b001,0b111], '5'),
+    ([0b111,0b100,0b111,0b101,0b111], '6'),
+    ([0b111,0b001,0b001,0b010,0b010], '7'),
+    ([0b111,0b101,0b111,0b101,0b111], '8'),
+    ([0b111,0b101,0b111,0b001,0b111], '9'),
+    ([0b010,0b101,0b111,0b101,0b101], 'A'),
+    ([0b110,0b101,0b110,0b101,0b110], 'B'),
+    ([0b011,0b100,0b100,0b100,0b011], 'C'),
+    ([0b110,0b101,0b101,0b101,0b110], 'D'),
+    ([0b111,0b100,0b110,0b100,0b111], 'E'),
+    ([0b111,0b100,0b110,0b100,0b100], 'F'),
+    ([0b011,0b100,0b101,0b101,0b011], 'G'),
+    ([0b101,0b101,0b111,0b101,0b101], 'H'),
+    ([0b111,0b010,0b010,0b010,0b111], 'I'),
+    ([0b001,0b001,0b001,0b101,0b010], 'J'),
+    ([0b101,0b101,0b110,0b101,0b101], 'K'),
+    ([0b100,0b100,0b100,0b100,0b111], 'L'),
+    ([0b101,0b111,0b111,0b101,0b101], 'M'),
+    ([0b110,0b101,0b101,0b101,0b101], 'N'),
+    ([0b010,0b101,0b101,0b101,0b010], 'O'),
+    ([0b110,0b101,0b110,0b100,0b100], 'P'),
+    ([0b010,0b101,0b101,0b110,0b011], 'Q'),
+    ([0b110,0b101,0b110,0b101,0b101], 'R'),
+    ([0b011,0b100,0b010,0b001,0b110], 'S'),
+    ([0b111,0b010,0b010,0b010,0b010], 'T'),
+    ([0b101,0b101,0b101,0b101,0b111], 'U'),
+    ([0b101,0b101,0b101,0b101,0b010], 'V'),
+    ([0b101,0b101,0b111,0b111,0b101], 'W'),
+    ([0b101,0b101,0b010,0b101,0b101], 'X'),
+    ([0b101,0b101,0b010,0b010,0b010], 'Y'),
+    ([0b111,0b001,0b010,0b100,0b111], 'Z'),
+    ([0b000,0b000,0b000,0b000,0b000], ' '),
+    ([0b000,0b000,0b000,0b000,0b010], '.'),
+    ([0b000,0b000,0b000,0b010,0b100], ','),
+    ([0b000,0b000,0b111,0b000,0b000], '-'),
+    ([0b000,0b010,0b000,0b010,0b000], ':'),
+    ([0b001,0b001,0b010,0b100,0b100], '/'),
+    ([0b101,0b001,0b010,0b100,0b101], '%'),
+    ([0b000,0b010,0b111,0b010,0b000], '+'),
+    ([0b010,0b010,0b010,0b000,0b010], '!'),
+    ([0b110,0b001,0b010,0b000,0b010], '?'),
+    ([0b010,0b111,0b010,0b010,0b010], '↑'),
+    ([0b010,0b010,0b010,0b111,0b010], '↓'),
+    ([0b001,0b011,0b111,0b011,0b001], '←'),
+    ([0b100,0b110,0b111,0b110,0b100], '→'),
+    ([0b000,0b111,0b111,0b111,0b000], '●'),
+    ([0b000,0b111,0b101,0b111,0b000], '○'),
+];
+
+/// Pixel width of `text` in the tiny font, without the gap after the last
+/// character.
+pub fn tiny_width(text: &str, scale: u32) -> i32 {
+    let n = text.chars().count() as i32;
+    if n == 0 { 0 } else { (n * TINY_ADVANCE - 1) * scale as i32 }
+}
+
+/// Draw `text` in the 3x5 font with its top left at (x, y).
+pub fn draw_tiny(fb: &mut Framebuffer, text: &str, mut x: i32, y: i32, color: Color, scale: u32) {
+    let s = scale as i32;
+    for ch in text.chars() {
+        let upper = ch.to_ascii_uppercase();
+        if let Some((rows, _)) = TINY.iter().find(|(_, c)| *c == upper) {
+            for (row, bits) in rows.iter().enumerate() {
+                for col in 0..3 {
+                    if bits & (0b100 >> col) != 0 {
+                        fill_rect(fb, x + col * s, y + row as i32 * s, s, s, color);
+                    }
+                }
+            }
+        }
+        x += TINY_ADVANCE * s;
+    }
+}

@@ -2,7 +2,7 @@
 //! thing: colors, the menu fonts drawn in menu units, the shading over the
 //! flyby, the radio status and the key strip.
 
-use crate::render::font::{self, SMALL_ADVANCE, SMALL_HEIGHT};
+use crate::render::font::{self, SMALL_ADVANCE, SMALL_HEIGHT, TINY_ADVANCE, TINY_HEIGHT};
 use crate::render::framebuffer::{Color, Framebuffer};
 use crate::render::terminal::RenderMode;
 
@@ -17,6 +17,9 @@ pub const CAP: Color = Color::new(54, 58, 84);
 pub const CAP_TEXT: Color = Color::new(214, 218, 236);
 pub const RADIO_ON: Color = Color::new(110, 226, 150);
 pub const ALERT: Color = Color::new(255, 120, 100);
+/// Lines round stick boxes and bar tracks, and the cross inside them.
+pub const FRAME: Color = Color::new(78, 84, 116);
+pub const CROSS: Color = Color::new(46, 50, 74);
 
 /// How much of the flyby's brightness is kept behind the text, and on the
 /// open right side.
@@ -47,6 +50,36 @@ pub fn text_width(text: &str) -> i32 {
     font::small_width(text, 1)
 }
 
+/// Which font a piece is drawn in: the menu's 5x7 or the HUD's 3x5.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Size {
+    Small,
+    Tiny,
+}
+
+impl Size {
+    pub fn advance(self) -> i32 {
+        match self {
+            Size::Small => SMALL_ADVANCE,
+            Size::Tiny => TINY_ADVANCE,
+        }
+    }
+
+    pub fn height(self) -> i32 {
+        match self {
+            Size::Small => SMALL_HEIGHT,
+            Size::Tiny => TINY_HEIGHT,
+        }
+    }
+
+    pub fn width(self, text: &str) -> i32 {
+        match self {
+            Size::Small => font::small_width(text, 1),
+            Size::Tiny => font::tiny_width(text, 1),
+        }
+    }
+}
+
 /// Draws in menu units. One unit is one framebuffer pixel in half block mode
 /// at the smallest size and a 2x2 block in kitty mode, so the menu covers the
 /// same terminal cells either way.
@@ -63,6 +96,26 @@ impl Canvas<'_> {
 
     pub fn text(&mut self, text: &str, x: i32, y: i32, color: Color) {
         font::draw_small(self.fb, text, x * self.u, y * self.u, color, self.u as u32);
+    }
+
+    pub fn tiny(&mut self, text: &str, x: i32, y: i32, color: Color) {
+        font::draw_tiny(self.fb, text, x * self.u, y * self.u, color, self.u as u32);
+    }
+
+    pub fn write(&mut self, size: Size, text: &str, x: i32, y: i32, color: Color) {
+        match size {
+            Size::Small => self.text(text, x, y, color),
+            Size::Tiny => self.tiny(text, x, y, color),
+        }
+    }
+
+    /// A heading in the small font with a little extra air between letters, the
+    /// title's look at a smaller size.
+    pub fn spaced(&mut self, text: &str, x: i32, y: i32, color: Color) {
+        let mut buf = [0u8; 4];
+        for (i, ch) in text.chars().enumerate() {
+            self.text(ch.encode_utf8(&mut buf), x + i as i32 * SPACED_ADVANCE, y, color);
+        }
     }
 
     /// The title in the bold 8x8 font, with a little air between letters.
@@ -119,6 +172,12 @@ pub const ARROW_W: i32 = 3;
 /// Space between an arrow and the value it points away from.
 pub const ARROW_GAP: i32 = 3;
 
+pub const SPACED_ADVANCE: i32 = SMALL_ADVANCE + 2;
+
+pub fn spaced_width(text: &str) -> i32 {
+    (text.chars().count() as i32 - 1).max(0) * SPACED_ADVANCE + 5
+}
+
 pub fn title_width(text: &str) -> i32 {
     (text.chars().count() as i32 - 1).max(0) * TITLE_ADVANCE + 8
 }
@@ -146,9 +205,23 @@ pub fn shade(fb: &mut Framebuffer, u: i32, factor: impl Fn(i32, i32) -> f32) {
 /// when there is none. Left out if it would reach past `left_limit`.
 /// `since_change` is how long ago the radio came or went, s.
 pub fn radio_status(c: &mut Canvas, controller: Option<&str>, since_change: f32, right: i32, y: i32, left_limit: i32) {
+    radio_status_in(c, Size::Small, controller, since_change, right, y, left_limit);
+}
+
+/// `radio_status` in either font.
+#[allow(clippy::too_many_arguments)]
+pub fn radio_status_in(
+    c: &mut Canvas,
+    size: Size,
+    controller: Option<&str>,
+    since_change: f32,
+    right: i32,
+    y: i32,
+    left_limit: i32,
+) {
     let fresh = since_change < RADIO_FLASH_TIME;
     let k = if fresh { 1.0 - since_change / RADIO_FLASH_TIME } else { 0.0 };
-    let room = ((right - left_limit) / SMALL_ADVANCE).max(0) as usize;
+    let room = ((right - left_limit) / size.advance()).max(0) as usize;
     let options: Vec<(String, Color, Color)> = match controller {
         Some(name) => {
             let name = short_name(name, room.saturating_sub(2).min(14));
@@ -158,19 +231,39 @@ pub fn radio_status(c: &mut Canvas, controller: Option<&str>, since_change: f32,
                 v.push((format!("● {name} CONNECTED"), RADIO_ON, text_color));
             }
             v.push((format!("● {name}"), RADIO_ON, text_color));
+            // Just the dot when the name has no room, as long as a few
+            // letters of it would be all that fits.
+            if room < 6 {
+                v.push(("●".into(), RADIO_ON, text_color));
+            }
             v
         }
-        None if fresh => vec![("○ RADIO LOST".into(), ALERT, ALERT)],
+        None if fresh => vec![("○ RADIO LOST".into(), ALERT, ALERT), ("○ LOST".into(), ALERT, ALERT)],
         None => vec![("○ NO RADIO".into(), DIM, DIM)],
     };
     let Some((text, dot, color)) = options.into_iter().find(|(t, ..)| t.chars().count() <= room) else {
         return;
     };
-    let x = right - text_width(&text);
-    // Darken a little more round it, for when the flyby is bright there.
-    // The edge is soft so it doesn't read as a box.
+    let x = right - size.width(&text);
+    chip(c, size, &text, dot, color, x, y);
+}
+
+/// A status line led by a dot glyph in its own color, on a soft shade, with
+/// its top left at (x, y).
+pub fn chip(c: &mut Canvas, size: Size, text: &str, dot: Color, color: Color, x: i32, y: i32) {
+    soften(c, x, y, size.width(text), size.height(), 0.55);
+    let mut chars = text.chars();
+    let first: String = chars.next().into_iter().collect();
+    c.write(size, &first, x, y, dot);
+    c.write(size, chars.as_str(), x + size.advance(), y, color);
+}
+
+/// Darken round a rectangle so text on it reads over a bright view. The
+/// edge is soft so it doesn't read as a box. `strength` is how much is taken
+/// off at the middle.
+pub fn soften(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, strength: f32) {
     let u = c.u;
-    let (x1, y1) = (x + text_width(&text), y + SMALL_HEIGHT);
+    let (x1, y1) = (x + w, y + h);
     let feather = 6;
     let (fw, fh) = (c.fb.width as i32, c.fb.height as i32);
     for py in ((y - feather) * u).max(0)..((y1 + feather) * u).min(fh) {
@@ -180,13 +273,9 @@ pub fn radio_status(c: &mut Canvas, controller: Option<&str>, since_change: f32,
             let dy = (y - uy).max(uy - y1).max(0);
             let t = 1.0 - (dx.max(dy) as f32 / feather as f32).min(1.0);
             let p = &mut c.fb.color[(py * fw + px) as usize];
-            *p = p.scale(1.0 - 0.55 * t);
+            *p = p.scale(1.0 - strength * t);
         }
     }
-    let mut chars = text.chars();
-    let first: String = chars.next().into_iter().collect();
-    c.text(&first, x, y, dot);
-    c.text(chars.as_str(), x + SMALL_ADVANCE, y, color);
 }
 
 /// A key, or a radio control, and what it does.
@@ -199,28 +288,62 @@ pub fn hint(cap: &str, label: &str) -> Hint {
 /// Space between hints.
 pub const HINT_GAP: i32 = 9;
 
-pub fn hint_width((cap, label): &Hint) -> i32 {
-    text_width(cap) + 4 + 4 + text_width(label)
+pub fn hint_width(h: &Hint) -> i32 {
+    hint_width_in(Size::Small, h)
 }
 
 pub fn hints_width(hints: &[Hint]) -> i32 {
-    let gaps = (hints.len() as i32 - 1).max(0) * HINT_GAP;
-    hints.iter().map(hint_width).sum::<i32>() + gaps
+    hints_width_in(Size::Small, hints)
 }
 
-pub fn draw_hints(c: &mut Canvas, hints: &[Hint], mut x: i32, y: i32) {
-    for h in hints {
-        draw_hint(c, h, x, y);
-        x += hint_width(h) + HINT_GAP;
-    }
+pub fn draw_hints(c: &mut Canvas, hints: &[Hint], x: i32, y: i32) {
+    draw_hints_in(c, Size::Small, hints, x, y);
 }
 
 /// A key on a dark cap, then what it does.
-pub fn draw_hint(c: &mut Canvas, (cap, label): &Hint, x: i32, y: i32) {
-    let cw = text_width(cap);
-    c.fill(x, y - 1, cw + 4, SMALL_HEIGHT + 2, CAP);
-    c.text(cap, x + 2, y, CAP_TEXT);
-    c.text(label, x + cw + 8, y, DIM);
+pub fn draw_hint(c: &mut Canvas, h: &Hint, x: i32, y: i32) {
+    draw_hint_in(c, Size::Small, h, x, y);
+}
+
+/// Room round the text on a key cap and between the cap and its label, for
+/// each font.
+fn cap_pad(size: Size) -> i32 {
+    match size {
+        Size::Small => 2,
+        Size::Tiny => 1,
+    }
+}
+
+pub fn hint_gap(size: Size) -> i32 {
+    match size {
+        Size::Small => HINT_GAP,
+        Size::Tiny => 6,
+    }
+}
+
+pub fn hint_width_in(size: Size, (cap, label): &Hint) -> i32 {
+    let pad = cap_pad(size);
+    size.width(cap) + 2 * pad + 2 * pad + size.width(label)
+}
+
+pub fn hints_width_in(size: Size, hints: &[Hint]) -> i32 {
+    let gaps = (hints.len() as i32 - 1).max(0) * hint_gap(size);
+    hints.iter().map(|h| hint_width_in(size, h)).sum::<i32>() + gaps
+}
+
+pub fn draw_hints_in(c: &mut Canvas, size: Size, hints: &[Hint], mut x: i32, y: i32) {
+    for h in hints {
+        draw_hint_in(c, size, h, x, y);
+        x += hint_width_in(size, h) + hint_gap(size);
+    }
+}
+
+pub fn draw_hint_in(c: &mut Canvas, size: Size, (cap, label): &Hint, x: i32, y: i32) {
+    let pad = cap_pad(size);
+    let cw = size.width(cap);
+    c.fill(x, y - 1, cw + 2 * pad, size.height() + 2, CAP);
+    c.write(size, cap, x + pad, y, CAP_TEXT);
+    c.write(size, label, x + cw + 4 * pad, y, DIM);
 }
 
 /// Menu units for a framebuffer: the pixels per unit, then the width and

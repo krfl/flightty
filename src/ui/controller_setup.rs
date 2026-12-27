@@ -12,9 +12,6 @@ use crate::render::framebuffer::{Color, Framebuffer};
 use crate::render::terminal::RenderMode;
 use crate::ui::kit::*;
 
-/// Lines and crosshairs inside the stick boxes and bar tracks.
-const FRAME: Color = Color::new(78, 84, 116);
-const CROSS: Color = Color::new(46, 50, 74);
 /// A channel nobody has claimed yet.
 const BAR: Color = Color::new(96, 124, 168);
 

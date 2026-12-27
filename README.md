@@ -17,7 +17,7 @@ A physics-based FPV drone simulator that runs in the terminal. Written in Rust.
 - **Keyboard controls**: smoothed analog-style input from binary keys
 - **Procedural courses**: every map has a seed and the same seed always builds the same map. A race line loops round it with gates, raised gates, ladders, a window in a wall, arches and a tunnel, all facing along the line. Freestyle spots sit on their own ground beside it: a gutted building, shipping containers, twin towers, a scaffold to dive, a table to fly under, kickers, poles and trees
 - **Collision detection**: the drone hits the real shape of everything on the course, turned the way it is drawn. Slow contact bounces and tumbles, fast contact crashes
-- **Bitmap HUD**: throttle, altitude, speed, flight timer, and render mode rendered as pixels into the framebuffer
+- **HUD**: drawn in the menu's look and kept small and to the edges so the middle stays open for gates. It shows the time since takeoff, the drone's name, throttle, speed, altitude, g load and both sticks, with a small crosshair and an amber diamond on the race line ahead that settles into the next gate's opening, or an arrow at the side when it is off to a side or behind. `V` turns it off and on. On the pad, before a radio arms and after a crash, a card in the middle says what is going on and the strip along the bottom shows the keys to carry on
 - **Sky gradient and fog**: horizon-to-zenith sky gradient with distance-based fog
 - **Music**: embedded MP3 soundtrack with mute toggle
 - **Near-plane clipping**: Sutherland-Hodgman triangle clipping for close-up rendering
@@ -37,6 +37,7 @@ A physics-based FPV drone simulator that runs in the terminal. Written in Rust.
 | `R` | Reset after crash |
 | `N` | Next drone (also in the menu) |
 | `Tab` | Toggle render mode |
+| `V` | HUD off and on |
 | `Esc` | Back to menu |
 
 In the menu the arrow keys, `W`/`A`/`S`/`D` or vim's `H`/`J`/`K`/`L` move and change values and `Enter` picks. On Map Seed, right rolls a new map, left brings back the last one and typing digits then `Enter` loads that seed. `N` changes the drone, `M` toggles music and `Tab` switches render mode from anywhere in the menu. `Esc` leaves Settings.
@@ -47,7 +48,7 @@ Plug in via USB. Default Mode 2 mapping:
 - Left stick Y = throttle, X = yaw
 - Right stick Y = pitch, X = roll
 
-If the sticks don't match, pick Radio under Settings in the menu. It asks for throttle, yaw, pitch and roll in turn and you just move each one. In the menu the right stick moves and changes values, and any button or switch picks. The radio's name shows at the top right of the menu while it is connected.
+If the sticks don't match, pick Radio under Settings in the menu. It asks for throttle, yaw, pitch and roll in turn and you just move each one. In the menu the right stick moves and changes values, and any button or switch picks. The radio's name shows at the top right of the menu while it is connected. A flight with a radio starts disarmed until the throttle has been all the way down, and the HUD shows the throttle against the arming point until it is.
 
 ## Build & Run
 

@@ -8,6 +8,7 @@ use crate::physics::profile::{self, PROFILES};
 use crate::render::framebuffer::Framebuffer;
 use crate::render::terminal::{KittyEncoder, RenderMode};
 use crate::ui::controller_setup::SetupFlash;
+use crate::ui::hud::HudState;
 use crate::ui::menu::MenuState;
 use crate::world::scene::Scene;
 
@@ -71,7 +72,6 @@ pub struct App {
     pub raster_verts: Vec<nalgebra::Vector4<f32>>,
     /// Reusable front-to-back draw order for the rasterizer.
     pub draw_order: Vec<(f32, usize)>,
-    pub flight_time: f32,
     pub running: bool,
     pub state: AppState,
     /// Page, cursor and feedback of the menu.
@@ -88,6 +88,8 @@ pub struct App {
     pub sound: Option<SoundManager>,
     pub muted: bool,
     pub flight_controls_armed: bool,
+    /// HUD level and the telemetry it keeps.
+    pub hud: HudState,
 }
 
 impl App {
@@ -112,7 +114,6 @@ impl App {
             kitty: KittyEncoder::new(),
             raster_verts: Vec::new(),
             draw_order: Vec::new(),
-            flight_time: 0.0,
             running: true,
             state: AppState::Menu,
             menu: MenuState::new(),
@@ -125,6 +126,7 @@ impl App {
             sound: SoundManager::new(),
             muted: false,
             flight_controls_armed: false,
+            hud: HudState::new(),
         }
     }
 
@@ -136,9 +138,9 @@ impl App {
             &self.config,
         );
         self.drone = self.physics.state();
-        self.flight_time = 0.0;
         self.input.sticks = crate::input::controls::StickState::default();
         self.flight_controls_armed = false;
+        self.hud.reset();
     }
 
     /// Switch to the next drone profile and remember the choice.

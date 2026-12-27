@@ -1,6 +1,7 @@
 use nalgebra::{Point3, UnitQuaternion};
 
 use crate::world::mesh::{Collider, Mesh};
+use crate::world::procedural::Feature;
 
 pub struct Scene {
     pub meshes: Vec<Mesh>,
@@ -11,6 +12,10 @@ pub struct Scene {
     /// The way round the race line through every gate, a point about every
     /// metre, starting at the spawn.
     pub race_line: Vec<Point3<f32>>,
+    /// Each gate or feature on the race line, in order: how far along the
+    /// line it stands, in line points, and what it is. The line goes through
+    /// its opening there.
+    pub gates: Vec<(f32, Feature)>,
     /// Map number the course was built from.
     pub seed: u32,
 }
@@ -23,6 +28,7 @@ impl Scene {
         spawn_position: Point3<f32>,
         spawn_orientation: UnitQuaternion<f32>,
         race_line: Vec<Point3<f32>>,
+        gates: Vec<(f32, Feature)>,
         seed: u32,
     ) -> Scene {
         for mesh in &mut meshes {
@@ -39,6 +45,7 @@ impl Scene {
             spawn_position,
             spawn_orientation,
             race_line,
+            gates,
             seed,
         }
     }
