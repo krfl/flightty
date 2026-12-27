@@ -6,6 +6,7 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
 use crate::app::{App, AppState, MenuOption};
+use crate::input::controls::StickState;
 use crate::input::gamepad::GamepadInput;
 use crate::render::camera;
 use crate::render::framebuffer::Color;
@@ -68,12 +69,26 @@ pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
         match app.gamepad {
             Some(ref mut gp) => {
                 if gp.poll() {
+                    // A radio plugged in, pulled out or swapped. Like a
+                    // failsafe, drop to zero throttle and centered sticks, so
+                    // neither the radio's last throttle nor keys held before
+                    // it came keep flying the drone. A radio has to see low
+                    // throttle again before it flies.
                     app.flight_controls_armed = false;
+                    app.input.sticks = StickState::default();
+                    // What setup found so far belongs to the old radio.
+                    if app.state == AppState::ControllerSetup {
+                        app.setup = Wizard::new(gp.connected);
+                    }
                 }
             }
             None if app.gamepad_retry_at <= now => {
                 app.gamepad = GamepadInput::new();
                 app.gamepad_retry_at = now + GAMEPAD_RETRY_INTERVAL;
+                if app.gamepad.as_ref().is_some_and(|gp| gp.connected) {
+                    app.flight_controls_armed = false;
+                    app.input.sticks = StickState::default();
+                }
             }
             None => {}
         }
@@ -604,7 +619,10 @@ fn handle_setup_input(app: &mut App, frame_time: f32) {
         Step::Ready if enter => app.setup.start(),
         Step::Review if app.input.was_pressed(KeyCode::Char('r')) => app.setup.start(),
         Step::Review if enter => {
-            if let Some(gp) = app.gamepad.as_mut() {
+            // Setup starts over when the radio changes, so this is the radio
+            // the mapping was found on. Check anyway rather than save under
+            // no name.
+            if let Some(gp) = app.gamepad.as_mut().filter(|gp| gp.connected && !gp.name.is_empty()) {
                 gp.mapping = app.setup.mapping();
                 gp.mapping.save(&gp.name);
             }

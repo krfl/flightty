@@ -71,6 +71,8 @@ const CENTERED: f32 = 0.25;
 const STILL: f32 = 0.02;
 /// How long the throttle has to rest at the bottom, seconds.
 const REST: f32 = 0.3;
+/// A throttle reading past this either way is at that end of its travel.
+const END: f32 = 0.6;
 
 pub struct Wizard {
     pub step: Step,
@@ -79,6 +81,11 @@ pub struct Wizard {
     pub candidate: Option<u32>,
     /// Lowest and highest value of each channel during the current step.
     seen: BTreeMap<u32, (f32, f32)>,
+    /// Each channel's first value seen during the step.
+    origin: BTreeMap<u32, f32>,
+    /// The ends of its travel each channel has been to during the step, in
+    /// order, as -1 or 1, a repeat only after the other end.
+    ends: BTreeMap<u32, Vec<i8>>,
     /// Seconds the candidate has held still, and its last value.
     still_for: f32,
     last: f32,
@@ -91,6 +98,8 @@ impl Wizard {
             found: [None; 4],
             candidate: None,
             seen: BTreeMap::new(),
+            origin: BTreeMap::new(),
+            ends: BTreeMap::new(),
             still_for: 0.0,
             last: 0.0,
         }
@@ -143,6 +152,13 @@ impl Wizard {
             let range = self.seen.entry(code).or_insert((value, value));
             range.0 = range.0.min(value);
             range.1 = range.1.max(value);
+            self.origin.entry(code).or_insert(value);
+            if let Some(end) = end_of(value) {
+                let ends = self.ends.entry(code).or_default();
+                if ends.last() != Some(&end) {
+                    ends.push(end);
+                }
+            }
         }
 
         let travel = if control == Control::Throttle { THROTTLE_TRAVEL } else { TRAVEL };
@@ -159,19 +175,28 @@ impl Wizard {
         let Some(code) = self.candidate else { return };
         let Some(&value) = channels.get(&code) else { return };
         let (lo, hi) = self.seen[&code];
+        let origin = self.origin[&code];
+        let ends = self.ends.get(&code).map(Vec::as_slice).unwrap_or(&[]);
 
         self.still_for = if (value - self.last).abs() < STILL { self.still_for + dt } else { 0.0 };
         self.last = value;
 
         // Which way the stick went from where it rests.
         let pushed = if control == Control::Throttle {
-            // Done once it rests at one end. That end is the bottom.
-            let at_low = value - lo < 0.25 * (hi - lo);
-            let at_high = hi - value < 0.25 * (hi - lo);
-            if self.still_for < REST || !(at_low || at_high) {
+            // The pilot was asked for the top and then back down. If the
+            // stick started at an end that end is the bottom, otherwise the
+            // bottom is the second end it goes to. Done once it rests there
+            // after being at the top, so a pause at the top doesn't count.
+            let bottom = match end_of(origin) {
+                Some(end) => Some(end),
+                None => ends.get(1).copied(),
+            };
+            let resting_at = end_of(value);
+            if self.still_for < REST || resting_at.is_none() || resting_at != bottom || !ends.contains(&-resting_at.unwrap()) {
                 return;
             }
-            if at_low { 1.0 } else { -1.0 }
+            // Up is away from the bottom.
+            -resting_at.unwrap() as f32
         } else {
             // Done once it is back in the middle. The far end is the push.
             if value.abs() > CENTERED {
@@ -183,12 +208,25 @@ impl Wizard {
         self.found[control.index()] = Some(Found { code, inverted: pushed != control.wanted_sign() });
         self.candidate = None;
         self.seen.clear();
+        self.origin.clear();
+        self.ends.clear();
         self.step = match control {
             Control::Throttle => Step::Find(Control::Yaw),
             Control::Yaw => Step::Find(Control::Pitch),
             Control::Pitch => Step::Find(Control::Roll),
             Control::Roll => Step::Review,
         };
+    }
+}
+
+/// Which end of its travel a throttle reading is at, if either.
+fn end_of(value: f32) -> Option<i8> {
+    if value > END {
+        Some(1)
+    } else if value < -END {
+        Some(-1)
+    } else {
+        None
     }
 }
 
@@ -255,6 +293,29 @@ mod tests {
         feed(&mut w, &mut channels, 2, &[1.0]);
         assert_eq!(w.step, Step::Find(Control::Yaw));
         assert_eq!(w.candidate, Some(2));
+    }
+
+    #[test]
+    fn a_pause_at_the_top_is_not_the_bottom() {
+        // Throttle starts at the bottom, reading -1, and waits at the top for
+        // half a second before coming back down.
+        let mut channels: BTreeMap<u32, f32> = [(1, -1.0), (2, 0.0)].into();
+        let mut w = Wizard::new(true);
+        w.start();
+        feed(&mut w, &mut channels, 1, &[-1.0, 0.0, 1.0]);
+        assert_eq!(w.step, Step::Find(Control::Throttle));
+        feed(&mut w, &mut channels, 1, &[0.0, -1.0]);
+        assert_eq!(w.step, Step::Find(Control::Yaw));
+        assert_eq!(w.found[0], Some(Found { code: 1, inverted: false }));
+    }
+
+    #[test]
+    fn throttle_starting_in_the_middle_goes_up_first() {
+        let mut channels: BTreeMap<u32, f32> = [(1, 0.0)].into();
+        let mut w = Wizard::new(true);
+        w.start();
+        feed(&mut w, &mut channels, 1, &[0.0, 1.0, 0.0, -1.0]);
+        assert_eq!(w.found[0], Some(Found { code: 1, inverted: false }));
     }
 
     #[test]

@@ -278,10 +278,12 @@ impl GamepadInput {
         self.connected && self.value(self.mapping.throttle.axis).is_some()
     }
 
-    /// Poll gamepad events and update stick state. Returns true when a
-    /// controller was adopted this call, so the caller can disarm.
+    /// Poll gamepad events and update stick state. Returns true when the
+    /// controller being followed changed this call: one was picked up, lost
+    /// or swapped for another. The caller should disarm and let go of the
+    /// sticks then.
     pub fn poll(&mut self) -> bool {
-        let mut adopted = false;
+        let mut changed = false;
         self.button_pressed = false;
 
         while let Some(event) = self.gilrs.next_event() {
@@ -289,13 +291,14 @@ impl GamepadInput {
                 EventType::Connected => {
                     if self.id.is_none() {
                         self.adopt(event.id);
-                        adopted = true;
+                        changed = true;
                     }
                 }
                 EventType::Disconnected => {
                     if self.id == Some(event.id) {
                         self.forget();
-                        adopted |= self.adopt_any();
+                        self.adopt_any();
+                        changed = true;
                     }
                 }
                 EventType::ButtonPressed(..) => {
@@ -320,18 +323,19 @@ impl GamepadInput {
             match self.id {
                 Some(id) if self.gilrs.connected_gamepad(id).is_none() => {
                     self.forget();
-                    adopted |= self.adopt_any();
+                    self.adopt_any();
+                    changed = true;
                 }
-                None => adopted |= self.adopt_any(),
+                None => changed |= self.adopt_any(),
                 _ => {}
             }
         }
 
         if !self.connected {
-            return adopted;
+            return changed;
         }
 
         self.sticks = self.sticks_through(&self.mapping);
-        adopted
+        changed
     }
 }
