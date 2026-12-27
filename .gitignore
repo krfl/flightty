@@ -3,3 +3,6 @@
 # Soundtrack masters. Only the encoded .ogg files are part of the game,
 # see scripts/encode-music.sh.
 /assets/music/*.wav
+
+# macOS folder settings.
+.DS_Store

@@ -2,6 +2,9 @@
 name = "flightty"
 version = "0.1.0"
 edition = "2021"
+description = "An FPV drone simulator that runs in the terminal"
+license = "MIT AND CC-BY-4.0"
+repository = "https://github.com/krfl/flightty"
 
 [dependencies]
 ratatui = "0.30"

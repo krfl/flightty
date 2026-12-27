@@ -1,81 +1,99 @@
 # flightty
 
-A physics-based FPV drone simulator that runs in the terminal. Written in Rust.
+An FPV drone simulator that runs in your terminal.
 
-![flightty](https://img.shields.io/badge/rust-terminal--sim-orange)
+You fly a 5 inch, a 3 inch or a tinywhoop through a course of gates, arches, tunnels and freestyle spots, with the keyboard or with your own radio over USB. The drones are rigid bodies with four motors, flown by a Betaflight style flight controller using the rates and PIDs from real builds. Everything is drawn in the terminal, either with half block characters or with real pixels in terminals that support the Kitty graphics protocol.
 
-![screenshot](screenshot.png)
+![Flying a course with the HUD on](screenshots/flight.png)
 
-## Features
+![The menu over the course flyby](screenshots/menu.png)
 
-- **Physics simulation**: the drone is a rigid body with four motors, and a Betaflight style flight controller (rate PID, airmode, TPA, I term relax) flies it with rates you can copy from the configurator. Prop thrust drops off as air comes through the props faster, and spinning props add drag when air crosses them sideways. Hits bounce and tumble the drone or crash it, depending on how hard they are
-- **Drone profiles**: a 5 inch, a 3 inch and a tinywhoop, each modelled on a real build (ItsFPV ERA 5, RATE S30 Pro and BetaFPV Air65 II) with its own weight, inertia, motors, props, drag, Betaflight tune, camera tilt and field of view. Swap with `N`, the choice is remembered
-- **Two render modes**: HalfBlock (unicode characters, works everywhere) and Kitty Graphics Protocol (real pixels, double-buffered)
-- **Auto-detection**: asks the terminal at startup whether it supports Kitty graphics and uses it if so
-- **Radio controller support**: plug in a RadioMaster TX16S/TX15 or any USB gamepad (PS5, Xbox) via `gilrs`
-- **Controller setup**: a wizard asks you to move one stick at a time, finds the channel and its direction on its own and shows both sticks live while you check the result. Mappings are saved per controller name and loaded on connect
-- **Keyboard controls**: smoothed analog-style input from binary keys
-- **Procedural courses**: every map has a seed and the same seed always builds the same map. A race line loops round it with gates, raised gates, ladders, a window in a wall, arches and a tunnel, all facing along the line. Freestyle spots sit on their own ground beside it: a gutted building, shipping containers, twin towers, a scaffold to dive, a table to fly under, kickers, poles and trees
-- **Collision detection**: the drone hits the real shape of everything on the course, turned the way it is drawn. Slow contact bounces and tumbles, fast contact crashes
-- **HUD**: drawn in the menu's look and kept small and to the edges so the middle stays open for gates. It shows the time since takeoff, the drone's name, throttle, speed, altitude, g load and both sticks, with a small crosshair and an amber diamond on the race line ahead that settles into the next gate's opening, or an arrow at the side when it is off to a side or behind. `V` turns it off and on. On the pad, before a radio arms and after a crash, a card in the middle says what is going on and the strip along the bottom shows the keys to carry on
-- **Sky gradient and fog**: horizon-to-zenith sky gradient with distance-based fog
-- **Music**: an embedded Ogg Vorbis soundtrack. `[` and `]` change track, `M` pauses it and the game remembers whether it was off
-- **Near-plane clipping**: Sutherland-Hodgman triangle clipping for close-up rendering
-- **Frustum culling**: bounding sphere culling skips off-screen meshes
-- **Menu**: a camera flies the current map behind it. The first page picks the drone and the map seed, either rolling a new one, going back to the last one or typing one in. Radio setup, music and render mode live under Settings. A radio can drive the menu too, and a strip along the bottom names the keys or radio controls for the picked row
+## Getting started
 
-## Controls
+You need [Rust](https://rustup.rs/) and a terminal with truecolor support. Then install flightty with:
 
-### Keyboard
+```sh
+cargo install --locked --git https://github.com/krfl/flightty
+flightty
+```
 
-| Key | Action |
-|-----|--------|
-| `W` / `S` | Throttle up / down |
-| `A` / `D` | Yaw left / right |
-| `I` / `K` | Pitch forward / back |
-| `J` / `L` | Roll left / right |
-| `R` | Reset after crash |
-| `N` | Next drone (also in the menu) |
-| `Tab` | Toggle render mode |
-| `V` | HUD off and on |
-| `M` | Music off and on (also in the menu) |
-| `[` / `]` | Previous / next track (also in the menu) |
-| `Esc` | Back to menu |
-
-In the menu the arrow keys, `W`/`A`/`S`/`D` or vim's `H`/`J`/`K`/`L` move and change values and `Enter` picks. On Map Seed, right rolls a new map, left brings back the last one and typing digits then `Enter` loads that seed. `N` changes the drone, `M` toggles music, `[` and `]` change track and `Tab` switches render mode from anywhere in the menu. `Esc` leaves Settings.
-
-### Radio Controller / Gamepad
-
-Plug in via USB. Default Mode 2 mapping:
-- Left stick Y = throttle, X = yaw
-- Right stick Y = pitch, X = roll
-
-If the sticks don't match, pick Radio under Settings in the menu. It asks for throttle, yaw, pitch and roll in turn and you just move each one. In the menu the right stick moves and changes values, and any button or switch picks. The radio's name shows at the top right of the menu while it is connected. A flight with a radio starts disarmed until the throttle has been all the way down, and the HUD shows the throttle against the arming point until it is.
-
-## Build & Run
+Or from a clone:
 
 ```sh
 cargo run --release
 ```
 
-## Render Modes
+On Linux the audio and gamepad libraries need their development packages first. On Debian and Ubuntu that's `sudo apt install pkg-config libasound2-dev libudev-dev`. flightty is developed on macOS.
 
-**HalfBlock** uses `▀` characters with foreground/background colors. Works in any terminal with truecolor support.
+A bigger terminal window with a smaller font gives you a sharper picture, since the picture gets more pixels the more rows and columns the terminal has. Anything from about 100x30 works.
 
-**Kitty Graphics Protocol** sends real pixel data to the terminal. Double-buffered for flicker-free rendering. Auto-selected when the terminal answers the protocol's support query, as [Kitty](https://sw.kovidgoyal.net/kitty/), [WezTerm](https://wezfurlong.org/wezterm/), [Ghostty](https://ghostty.org/) and Rex do. If the terminal doesn't reply at all, flightty falls back to guessing from `TERM` and `TERM_PROGRAM`. Reduce your terminal font size for higher resolution.
+## Flying
 
-## Music
+The menu opens over a camera flying the current course. Pick FLY to take off from the start pad. Esc brings you back to the menu.
 
-Music crafted specifically for this game.
+### Keyboard
 
-The masters are kept out of git. To change a track, put the WAV in `assets/music` as `Track N.wav` and run `scripts/encode-music.sh`, which needs `oggenc` from vorbis-tools. It writes the `NN.ogg` files the game embeds. A new track also needs a line in `TRACKS` in `src/audio/music.rs` and the length of `TRACKS` raised by one.
+| Key | In flight |
+|-----|-----------|
+| `W` / `S` | Throttle up / down |
+| `A` / `D` | Yaw left / right |
+| `I` / `K` | Pitch forward / back |
+| `J` / `L` | Roll left / right |
+| `R` | Reset to the start pad |
+| `N` | Next drone |
+| `V` | Hide or show the HUD |
+| `M` | Music off and on |
+| `[` / `]` | Previous / next track |
+| `Tab` | Switch render mode |
+| `Esc` | Back to the menu |
 
-## Dependencies
+In the menu, the arrow keys, `W` `A` `S` `D` or vim's `H` `J` `K` `L` move and change values, and `Enter` picks. `N`, `M`, `[`, `]` and `Tab` work there too. A strip along the bottom of the menu always shows the keys for the row you're on.
 
-- [ratatui](https://ratatui.rs/) + [crossterm](https://docs.rs/crossterm/) for terminal UI
-- [nalgebra](https://nalgebra.org/) for linear algebra, quaternions, projections
-- [rapier](https://rapier.rs/) for rigid body motion and collisions
-- [gilrs](https://gitlab.com/gilrs-project/gilrs) for gamepad/joystick input
-- [rodio](https://docs.rs/rodio/) for audio playback
-- [base64](https://docs.rs/base64/) for Kitty graphics protocol encoding
-- [rand](https://docs.rs/rand/) for procedural course generation
+### Radio
+
+Plug your radio in over USB and pick USB joystick mode when it asks (on EdgeTX that's "USB Joystick (HID)"). Gamepads like a PS5 or Xbox controller work too, though their left stick springs back to the middle, which is half throttle. flightty expects Mode 2: throttle and yaw on the left stick, pitch and roll on the right.
+
+If the sticks don't match, open Settings, then Radio, and move each stick when it asks. It finds the channel and its direction on its own and shows both sticks live so you can check before saving. The mapping is saved for that radio and loaded whenever it's plugged in.
+
+With a radio, each flight starts disarmed. Pull the throttle all the way down to arm. The radio's right stick also moves through the menu. Any button picks, and so does a switch the radio sends as a button.
+
+## What's in it
+
+**Drones.** The 5 inch is modeled on an ItsFPV ERA 5 on 6S (720 g), the 3 inch on a RATE S30 Pro on 4S (244 g) and the tinywhoop on a BetaFPV Air65 II on 1S (26 g). Each has its own weight, inertia, motors, props, drag, camera tilt and field of view, and its Betaflight rates, PIDs, TPA and dynamic idle are copied from a real config. Your choice is remembered.
+
+**Physics.** The drone is a rigid body moved by [rapier](https://rapier.rs/). Four motors spool up and down with their own lag, and a rate controller with feedforward, airmode, TPA and I term relax turns your sticks into motor commands at 1 kHz. Thrust falls off as air comes through the props faster, and spinning props drag when air crosses them sideways. Light hits bounce and tumble the drone and hard ones crash it.
+
+**Courses.** Every course is built from a map seed, and the same seed always builds the same course, so you can share one by its number. A race line loops round the course with plain and raised gates, ladders, a window in a wall, arches and a tunnel, all facing the way you fly. Freestyle spots sit beside it: a gutted building, shipping containers, twin towers, a scaffold to dive, a table to fly under, kickers, poles and trees. In the menu you can roll a new seed, go back to the last one or type one in.
+
+**HUD.** The time since takeoff, throttle, speed, altitude, g load and both sticks sit at the edges so the middle stays clear for gates. An amber diamond marks the race line ahead and settles into the next gate's opening, and an arrow at the edge points back to the line when it's out of view.
+
+**Music.** Six tracks made for the game with Suno, playing in order from a random one.
+
+## Terminals
+
+flightty draws in one of two ways, and `Tab` switches between them.
+
+Half block mode uses `▀` characters with a foreground and a background color, so each character cell is two pixels. It works in any terminal with truecolor support.
+
+Kitty graphics mode sends real pixels to the terminal, double buffered so it doesn't flicker. flightty asks the terminal at startup whether it supports the protocol and uses it if so. [Kitty](https://sw.kovidgoyal.net/kitty/), [WezTerm](https://wezfurlong.org/wezterm/), [Ghostty](https://ghostty.org/) and Rex all do.
+
+## Settings
+
+Settings live in `~/.config/flightty`. `drone.conf` holds the drone you picked, `music.conf` whether the music is off, and each radio gets a file named after it with its stick mapping. Deleting a file puts that setting back to its default.
+
+## Development
+
+```sh
+cargo test --release
+cargo clippy --release --all-targets
+```
+
+The code is split into `physics` (the drone, flight controller and rapier world), `world` (course generation and meshes), `render` (a software rasterizer, the camera and the terminal output), `ui` (menu, HUD and radio setup), `input` (keyboard, gamepads and the setup wizard) and `audio`.
+
+The music masters are kept out of git. To change a track, put its WAV in `assets/music` as `Track N.wav` and run `scripts/encode-music.sh`, which needs `oggenc` from vorbis-tools. It writes the `NN.ogg` files the game embeds. Tracks need to be 48 kHz stereo. A new track also needs a line in `TRACKS` in `src/audio/music.rs` and the length of `TRACKS` raised by one.
+
+Built with [ratatui](https://ratatui.rs/) and [crossterm](https://docs.rs/crossterm/) for the terminal, [nalgebra](https://nalgebra.org/) for the math, [rapier](https://rapier.rs/) for physics, [gilrs](https://gitlab.com/gilrs-project/gilrs) for gamepads, [rodio](https://docs.rs/rodio/) for audio and [rand](https://docs.rs/rand/) for course generation.
+
+## License
+
+The code is under the MIT license, see [LICENSE](LICENSE). The music in `assets/music` was made with Suno and is under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), so you can reuse it as long as you credit it. See [assets/music/LICENSE](assets/music/LICENSE).
