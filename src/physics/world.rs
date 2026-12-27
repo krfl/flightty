@@ -446,4 +446,19 @@ mod tests {
             assert!(ms <= max_ms, "{}: {ms} ms", PROFILES[index].name);
         }
     }
+
+    /// The drone settles on top of the start pad, not inside it, so the
+    /// camera is above the pad and can see it.
+    #[test]
+    fn drone_rests_on_top_of_the_start_pad() {
+        for seed in [0, 1, 42] {
+            let scene = crate::world::procedural::course(seed);
+            let config = PROFILES[0].config;
+            let mut world =
+                PhysicsWorld::new(&scene.colliders, scene.spawn_position, scene.spawn_orientation, &config);
+            fly(&mut world, &config, &StickState::default(), 2.0);
+            let y = world.state().position.y;
+            assert!((y - (0.05 + FRAME_HALF_HEIGHT)).abs() < 0.01, "map {seed}: resting at {y}");
+        }
+    }
 }

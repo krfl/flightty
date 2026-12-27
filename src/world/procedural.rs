@@ -7,9 +7,9 @@
 //! the line and of each other, so nothing ends up inside anything else.
 
 use nalgebra::{Point3, UnitQuaternion, Vector2, Vector3};
-use rand::rngs::StdRng;
-use rand::seq::SliceRandom;
-use rand::{Rng, SeedableRng};
+use rand::Rng;
+
+use super::rng::CourseRng;
 
 use crate::render::framebuffer::Color;
 use crate::world::primitives;
@@ -31,6 +31,11 @@ const GATE_WIDTH: f32 = 3.2;
 const GATE_HEIGHT: f32 = 2.4;
 /// Thickness of gate posts and beams, as `primitives::gate` builds them.
 const GATE_BAR: f32 = 0.15;
+/// From the middle gate of a tunnel to the gates at its ends, m.
+const TUNNEL_HALF_LENGTH: f32 = 2.5;
+/// How far the line may stray sideways inside a tunnel, m. A 1.8 m ball
+/// still fits through the gates at this.
+const TUNNEL_MAX_BEND: f32 = 0.4;
 /// Height the race line runs at on the start pad, m.
 const START_HEIGHT: f32 = 1.0;
 /// Highest map number. Small enough to read off the menu.
@@ -40,6 +45,10 @@ const CONCRETE: Color = Color::new(150, 150, 145);
 const DARK_CONCRETE: Color = Color::new(100, 100, 105);
 const STEEL: Color = Color::new(120, 125, 135);
 const PAD: Color = Color::new(105, 105, 100);
+/// How tall the concrete pads are, m.
+const PAD_HEIGHT: f32 = 0.05;
+/// Closest two trees in the ring can stand, m: the width of the widest crown.
+const TREE_SPACING: f32 = 3.6;
 const BARK: Color = Color::new(90, 60, 35);
 const LEAVES: [Color; 3] = [Color::new(40, 110, 50), Color::new(30, 90, 45), Color::new(60, 120, 40)];
 const CONTAINERS: [Color; 5] = [
@@ -68,7 +77,7 @@ pub fn random_course() -> Scene {
 
 /// The course for a map number. The same number always gives the same course.
 pub fn course(seed: u32) -> Scene {
-    let mut rng = StdRng::seed_from_u64(seed as u64);
+    let mut rng = CourseRng::new(seed as u64);
     let palette = PALETTES[rng.random_range(0..PALETTES.len())];
     let line = RaceLine::new(&mut rng);
     let mut b = Builder { rng, palette, meshes: Vec::new(), spots: Vec::new() };
@@ -86,7 +95,9 @@ pub fn course(seed: u32) -> Scene {
     let pad = Frame::along(start, dir);
     b.pad(&pad, 1.5, 1.5);
     let facing = UnitQuaternion::from_axis_angle(&Vector3::y_axis(), (-dir.x).atan2(-dir.y));
-    Scene::finalize(b.meshes, Point3::new(start.x, 0.05, start.y), facing, flight_path, gates, seed)
+    // Drop the drone onto the pad from just above it.
+    let spawn = Point3::new(start.x, PAD_HEIGHT + 0.05, start.y);
+    Scene::finalize(b.meshes, spawn, facing, flight_path, gates, seed)
 }
 
 /// The race line on the ground: a smooth closed loop, stored as points about
@@ -96,7 +107,7 @@ struct RaceLine {
 }
 
 impl RaceLine {
-    fn new(rng: &mut impl Rng) -> Self {
+    fn new(rng: &mut CourseRng) -> Self {
         let n = rng.random_range(7..=9);
         let control: Vec<Vector2<f32>> = (0..n)
             .map(|i| {
@@ -150,6 +161,19 @@ impl RaceLine {
     /// Unit direction of travel at `s`.
     fn direction(&self, s: f32) -> Vector2<f32> {
         (self.at(s + 1.0) - self.at(s - 1.0)).normalize()
+    }
+
+    /// How far the line strays sideways, within `half` either side of `s`,
+    /// from the straight line through `s` along its direction there.
+    fn bend(&self, s: f32, half: f32) -> f32 {
+        let (p, d) = (self.at(s), self.direction(s));
+        [-half, -half / 2.0, half / 2.0, half]
+            .iter()
+            .map(|&ds| {
+                let q = self.at(s + ds) - p;
+                (d.x * q.y - d.y * q.x).abs()
+            })
+            .fold(0.0, f32::max)
     }
 
     /// Distance from `p` to the nearest point of the line, give or take half
@@ -236,7 +260,7 @@ impl Spot {
 }
 
 struct Builder {
-    rng: StdRng,
+    rng: CourseRng,
     palette: [Color; 3],
     meshes: Vec<Mesh>,
     /// Centers and radii of the ground already taken by spots.
@@ -253,11 +277,13 @@ impl Builder {
         self.meshes.push(primitives::block(center, size, f.yaw_deg, color));
     }
 
-    /// A flat concrete patch on the ground, just for looks.
+    /// A flat concrete patch on the ground. It is solid, so a drone sits on
+    /// top of it rather than sinking in, which would put the camera inside
+    /// the pad where it can't be seen.
     fn pad(&mut self, f: &Frame, half_x: f32, half_z: f32) {
-        let center = f.point(0.0, 0.025, 0.0);
-        let size = Vector3::new(half_x * 2.0, 0.05, half_z * 2.0);
-        self.meshes.push(primitives::block(center, size, f.yaw_deg, PAD).no_collision());
+        let center = f.point(0.0, PAD_HEIGHT / 2.0, 0.0);
+        let size = Vector3::new(half_x * 2.0, PAD_HEIGHT, half_z * 2.0);
+        self.meshes.push(primitives::block(center, size, f.yaw_deg, PAD));
     }
 
     fn gate(&mut self, f: &Frame, [x, y, z]: [f32; 3], width: f32, height: f32, color: Color) {
@@ -354,9 +380,14 @@ impl Builder {
                         Feature::Arch,
                         Feature::Tunnel,
                     ];
-                    bag.shuffle(&mut self.rng);
+                    self.rng.shuffle(&mut bag);
                 }
-                bag.pop().unwrap()
+                match bag.pop().unwrap() {
+                    // A tunnel is straight, so on a bend the line would run
+                    // into its sides. Put a plain gate there instead.
+                    Feature::Tunnel if line.bend(s, TUNNEL_HALF_LENGTH) > TUNNEL_MAX_BEND => Feature::Gate,
+                    feature => feature,
+                }
             };
             let height = self.feature(&f, feature, color);
             heights.push((s, height));
@@ -435,11 +466,12 @@ impl Builder {
             }
             Feature::Tunnel => {
                 // Three gates in a row under a roof.
-                for z in [-2.5, 0.0, 2.5] {
+                for z in [-TUNNEL_HALF_LENGTH, 0.0, TUNNEL_HALF_LENGTH] {
                     self.gate(f, [0.0, 0.0, z], w, h, color);
                 }
                 let half = (w + GATE_BAR) / 2.0;
-                self.solid(f, [-half, h + GATE_BAR / 2.0, -2.6], [half, h + 0.3, 2.6], STEEL);
+                let roof = TUNNEL_HALF_LENGTH + 0.1;
+                self.solid(f, [-half, h + GATE_BAR / 2.0, -roof], [half, h + 0.3, roof], STEEL);
                 h / 2.0
             }
         }
@@ -510,7 +542,7 @@ impl Builder {
             Spot::Ramps,
             Spot::Grove,
         ];
-        kinds.shuffle(&mut self.rng);
+        self.rng.shuffle(&mut kinds);
         for _ in 0..4 {
             let extra = [Spot::Bando, Spot::Containers, Spot::Grove, Spot::Poles, Spot::Towers];
             kinds.push(extra[self.rng.random_range(0..extra.len())]);
@@ -682,19 +714,25 @@ impl Builder {
 
     /// A loose ring of trees around the edge of the map.
     fn tree_line(&mut self) {
+        // Two sides meet at each corner, so a tree there can come out on top
+        // of one from the other side. Leave out any that would.
+        let mut placed: Vec<Vector2<f32>> = Vec::new();
         let mut along = -94.0;
         while along < 94.0 {
             for side in 0..4 {
                 let edge = self.rng.random_range(90.0..96.0);
                 let jitter = self.rng.random_range(-2.0..2.0);
                 let a = along + jitter;
-                let (x, z) = match side {
-                    0 => (a, -edge),
-                    1 => (a, edge),
-                    2 => (-edge, a),
-                    _ => (edge, a),
+                let p = match side {
+                    0 => Vector2::new(a, -edge),
+                    1 => Vector2::new(a, edge),
+                    2 => Vector2::new(-edge, a),
+                    _ => Vector2::new(edge, a),
                 };
-                self.tree(x, z);
+                if placed.iter().all(|q| (p - q).norm() >= TREE_SPACING) {
+                    placed.push(p);
+                    self.tree(p.x, p.y);
+                }
             }
             along += 9.0;
         }
@@ -714,6 +752,10 @@ mod tests {
         min: Point3<f32>,
         max: Point3<f32>,
     }
+
+    /// The maps the course tests build. Problems that only turn up on some
+    /// courses, like a tunnel on a bend, need a good few to show.
+    const TEST_SEEDS: std::ops::Range<u32> = 0..300;
 
     fn solids(colliders: &[Collider]) -> Vec<Solid> {
         colliders
@@ -739,6 +781,38 @@ mod tests {
         (0..3).all(|i| a.min[i] <= b.max[i] + margin && b.min[i] <= a.max[i] + margin)
     }
 
+    /// What a few map seeds build, so a change that would make a shared
+    /// seed give a different course than it used to fails here. If the change
+    /// is meant to change courses, update these.
+    #[test]
+    fn map_seeds_keep_their_courses() {
+        let fingerprint = |seed: u32| {
+            let s = course(seed);
+            let gates: String = s
+                .gates
+                .iter()
+                .map(|(_, f)| match f {
+                    Feature::Gate => 'G',
+                    Feature::Raised => 'R',
+                    Feature::Ladder => 'L',
+                    Feature::Window => 'W',
+                    Feature::Arch => 'A',
+                    Feature::Tunnel => 'T',
+                })
+                .collect();
+            // Where the line is, to the nearest 10 cm.
+            let at = |i: usize| {
+                let p = s.race_line[i];
+                ((p.x * 10.0).round() as i32, (p.z * 10.0).round() as i32)
+            };
+            (s.meshes.len(), gates, at(0), at(40))
+        };
+        assert_eq!(fingerprint(0), (459, "GAWRLGRTGLGAWRRT".into(), (646, -92), (434, 240)));
+        assert_eq!(fingerprint(1), (464, "GGRTGWLRAGLWATG".into(), (510, 73), (397, 422)));
+        assert_eq!(fingerprint(4242), (484, "GGLWRGTRAWGGTLR".into(), (581, -24), (541, 369)));
+        assert_eq!(fingerprint(999_999), (513, "GGLARTWRGLATWGRG".into(), (483, 40), (236, 350)));
+    }
+
     #[test]
     fn same_map_number_same_course() {
         let a = course(1234);
@@ -754,7 +828,7 @@ mod tests {
         // A ball 1.8 m across, much bigger than a 5 inch, fits along the
         // whole line, through every gate, window and tunnel.
         let ball = Ball::new(0.9);
-        for seed in 0..25 {
+        for seed in TEST_SEEDS {
             let scene = course(seed);
             let solids = solids(&scene.colliders);
             for p in &scene.race_line {
@@ -771,7 +845,7 @@ mod tests {
     #[test]
     fn nothing_floats() {
         // Everything stands on the ground or touches something else.
-        for seed in 0..25 {
+        for seed in TEST_SEEDS {
             let scene = course(seed);
             let solids = solids(&scene.colliders);
             for (i, a) in solids.iter().enumerate() {
@@ -794,7 +868,7 @@ mod tests {
 
     #[test]
     fn everything_fits_on_the_ground() {
-        for seed in 0..25 {
+        for seed in TEST_SEEDS {
             let scene = course(seed);
             for c in &scene.colliders {
                 for p in &c.points {
@@ -806,7 +880,7 @@ mod tests {
 
     #[test]
     fn spawn_faces_along_the_line() {
-        for seed in 0..25 {
+        for seed in TEST_SEEDS {
             let scene = course(seed);
             let forward = scene.spawn_orientation * -Vector3::z();
             let ahead = scene.race_line[1] - scene.race_line[scene.race_line.len() - 1];
@@ -816,3 +890,4 @@ mod tests {
         }
     }
 }
+

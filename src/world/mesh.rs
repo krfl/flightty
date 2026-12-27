@@ -60,9 +60,9 @@ pub struct Mesh {
     /// see `Collider`.
     pub collidable: bool,
     /// Whether back-facing triangles can be culled. Safe only for closed meshes
-    /// with consistent outward-facing winding (boxes, which gates and blocks
-    /// are built from);
-    /// left off for open surfaces like the ground and ramps.
+    /// with every triangle wound to face outward, like the boxes gates and
+    /// blocks are built from. Left off for the ground, which is open, and for
+    /// ramps, which are closed but wound both ways.
     pub cull_backfaces: bool,
     /// Per-triangle render data, baked once (see `rasterizer::bake_mesh`).
     /// Parallel to `indices`; empty until baked.
