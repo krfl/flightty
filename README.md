@@ -27,6 +27,8 @@ On Linux the audio and gamepad libraries need their development packages first. 
 
 A bigger terminal window with a smaller font gives you a sharper picture, since the picture gets more pixels the more rows and columns the terminal has. Anything from about 100x30 works.
 
+On a Mac, don't play in the Terminal app that comes with macOS. See [Terminals](#terminals) for ones that work.
+
 ## Flying
 
 The menu opens over a camera flying the current course. Pick FLY to take off from the start pad. Esc brings you back to the menu.
@@ -77,9 +79,11 @@ Half block mode uses `▀` characters with a foreground and a background color, 
 
 Kitty graphics mode sends real pixels to the terminal, double buffered so it doesn't flicker. flightty asks the terminal at startup whether it supports the protocol and uses it if so. [Kitty](https://sw.kovidgoyal.net/kitty/), [WezTerm](https://wezfurlong.org/wezterm/), [Ghostty](https://ghostty.org/) and [Rex](https://www.superlogical.com/rex) all do.
 
+Don't use the Terminal app that comes with macOS. It can't keep up with a picture that changes every frame, so both the picture and the controls lag badly. Use one of the terminals above instead. Ghostty, Kitty and WezTerm are free.
+
 ## Settings
 
-Settings live in `~/.config/flightty`. `drone.conf` holds the drone you picked, `music.conf` whether the music is off, and each radio gets a file named after it with its stick mapping. Deleting a file puts that setting back to its default.
+Settings live in `~/.config/flightty`, or in `flightty` under `$XDG_CONFIG_HOME` if you have that set. `drone.conf` holds the drone you picked, `music.conf` whether the music is off, and each radio gets a file named after it with its stick mapping. Deleting a file puts that setting back to its default.
 
 ## Development
 
