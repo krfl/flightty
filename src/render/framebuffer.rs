@@ -26,11 +26,6 @@ impl Color {
         }
     }
 
-    #[allow(dead_code)]
-    pub fn luminance(self) -> f32 {
-        (0.299 * self.r as f32 + 0.587 * self.g as f32 + 0.114 * self.b as f32) / 255.0
-    }
-
     /// Linearly interpolate between two colors.
     #[inline]
     pub fn lerp(self, other: Color, t: f32) -> Color {
@@ -72,12 +67,6 @@ impl Framebuffer {
         self.depth.resize(size, f32::INFINITY);
     }
 
-    #[allow(dead_code)]
-    pub fn clear(&mut self, sky_color: Color) {
-        self.color.fill(sky_color);
-        self.depth.fill(f32::INFINITY);
-    }
-
     /// Clear with a vertical gradient from zenith (top) to horizon (bottom).
     pub fn clear_gradient(&mut self, zenith: Color, horizon: Color) {
         self.depth.fill(f32::INFINITY);
@@ -87,36 +76,6 @@ impl Framebuffer {
             let start = (y * self.width) as usize;
             let end = start + self.width as usize;
             self.color[start..end].fill(row_color);
-        }
-    }
-
-    #[inline]
-    #[allow(dead_code)]
-    pub fn set_pixel(&mut self, x: u32, y: u32, z: f32, color: Color) {
-        if x >= self.width || y >= self.height {
-            return;
-        }
-        let idx = (y * self.width + x) as usize;
-        if z < self.depth[idx] {
-            self.depth[idx] = z;
-            self.color[idx] = color;
-        }
-    }
-
-    #[inline]
-    #[allow(dead_code)]
-    pub fn get_pixel(&self, x: u32, y: u32) -> Color {
-        self.color[(y * self.width + x) as usize]
-    }
-
-    /// Merge another framebuffer into this one using depth comparison.
-    #[allow(dead_code)]
-    pub fn merge(&mut self, other: &Framebuffer) {
-        for i in 0..self.depth.len() {
-            if other.depth[i] < self.depth[i] {
-                self.depth[i] = other.depth[i];
-                self.color[i] = other.color[i];
-            }
         }
     }
 }

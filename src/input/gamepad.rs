@@ -44,18 +44,16 @@ impl Default for AxisMapping {
     }
 }
 
-pub fn config_path() -> PathBuf {
-    let mut path = dirs_home().unwrap_or_else(|| PathBuf::from("."));
-    path.push(".config");
-    path.push("flightty");
-    path
-}
-
-
-fn dirs_home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
+/// The folder settings are kept in: `$XDG_CONFIG_HOME/flightty` if that is
+/// set, otherwise `~/.config/flightty`. None if there is no home folder to
+/// find, in which case nothing gets saved rather than ending up wherever the
+/// game was started from.
+pub fn config_path() -> Option<PathBuf> {
+    let absolute = |var: &str| std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute());
+    let base = absolute("XDG_CONFIG_HOME")
+        .or_else(|| absolute("HOME").map(|home| home.join(".config")))
+        .or_else(|| absolute("USERPROFILE").map(|home| home.join(".config")))?;
+    Some(base.join("flightty"))
 }
 
 fn source_to_str(source: &AxisSource) -> String {
@@ -104,7 +102,7 @@ fn str_to_axis(s: &str) -> Option<Axis> {
 impl AxisMapping {
     /// Save axis mapping for a specific controller.
     pub fn save(&self, controller_name: &str) {
-        let dir = config_path();
+        let Some(dir) = config_path() else { return };
         let _ = fs::create_dir_all(&dir);
 
         let content = format!(
@@ -116,14 +114,14 @@ impl AxisMapping {
         );
 
         let safe_name = sanitize_filename(controller_name);
-        let _ = fs::write(config_path().join(format!("{}.conf", safe_name)), content);
+        let _ = fs::write(dir.join(format!("{}.conf", safe_name)), content);
     }
 
     /// Load axis mapping for a specific controller. Returns default if not found.
     pub fn load(controller_name: &str) -> Self {
         let safe_name = sanitize_filename(controller_name);
-        let path = config_path().join(format!("{}.conf", safe_name));
-        let content = match fs::read_to_string(path) {
+        let Some(dir) = config_path() else { return Self::default() };
+        let content = match fs::read_to_string(dir.join(format!("{}.conf", safe_name))) {
             Ok(c) => c,
             Err(_) => return Self::default(),
         };
@@ -306,11 +304,9 @@ impl GamepadInput {
                         self.button_pressed = true;
                     }
                 }
-                EventType::AxisChanged(axis, value, code) => {
-                    if self.id == Some(event.id) {
-                        self.channels.insert(code.into_u32(), value);
-                        self.named.insert(axis, value);
-                    }
+                EventType::AxisChanged(axis, value, code) if self.id == Some(event.id) => {
+                    self.channels.insert(code.into_u32(), value);
+                    self.named.insert(axis, value);
                 }
                 _ => {}
             }

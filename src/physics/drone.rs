@@ -166,7 +166,7 @@ impl DroneConfig {
     }
 
     /// Throttle that holds a steady hover in still air.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn hover_throttle(&self) -> f32 {
         let omega = (self.mass * G / 4.0 / self.thrust_coeff()).sqrt();
         let (mut lo, mut hi) = (0.0f32, 1.0f32);
@@ -261,7 +261,7 @@ pub struct Wrench {
 #[derive(Clone, Debug, Default)]
 pub struct DroneModel {
     /// Prop speeds, rad/s.
-    pub omega: [f32; 4],
+    omega: [f32; 4],
     integral: Vector3<f32>,
     prev_gyro: Vector3<f32>,
     prev_setpoint: Vector3<f32>,

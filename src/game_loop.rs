@@ -120,7 +120,7 @@ pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
                 }
             }
             AppState::Flying => {
-                handle_flying_input(app, frame_time, &mut accumulator);
+                handle_flying_input(app, frame_time);
             }
             AppState::ControllerSetup => {
                 handle_setup_input(app, frame_time);
@@ -485,7 +485,7 @@ fn render_menu_backdrop(app: &mut App, frame_time: f32) {
     );
 }
 
-fn handle_flying_input(app: &mut App, frame_time: f32, _accumulator: &mut f32) {
+fn handle_flying_input(app: &mut App, frame_time: f32) {
     if app.input.was_pressed(KeyCode::Esc) || app.input.was_pressed(KeyCode::Char('q')) {
         app.state = AppState::Menu;
         app.menu.open(Page::Main);
@@ -658,12 +658,7 @@ fn render_frame(
 
     match app.render_mode {
         RenderMode::Kitty => {
-            // The setup screen is often still, so allow the unchanged-frame
-            // skip outside flight. The flight view and the menu backdrop
-            // change every frame.
-            let allow_skip = !matches!(app.state, AppState::Flying);
-            app.kitty
-                .render_frame(&app.framebuffer, size.width, size.height, allow_skip)?;
+            app.kitty.render_frame(&app.framebuffer, size.width, size.height)?;
         }
         RenderMode::HalfBlock => {
             terminal.draw(|frame| {

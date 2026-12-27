@@ -25,7 +25,9 @@ impl Default for StickState {
 
 /// Shared state between the input thread and main thread.
 pub struct SharedInput {
-    pub keys_last_press: HashMap<KeyCode, Instant>,
+    /// When each key was last pressed or repeated, and whether it has
+    /// started repeating.
+    pub keys_last_press: HashMap<KeyCode, (Instant, bool)>,
     pub has_release_support: bool,
     /// One-shot key presses consumed by the game loop each frame.
     pub pressed_keys: Vec<KeyCode>,
@@ -43,11 +45,18 @@ impl SharedInput {
     pub fn handle_key_event(&mut self, event: KeyEvent) {
         match event.kind {
             KeyEventKind::Press => {
-                self.keys_last_press.insert(event.code, Instant::now());
+                // Without release events a repeat looks like another press.
+                // A press that comes while the key still counts as held is
+                // taken as a repeat.
+                let repeating = self
+                    .keys_last_press
+                    .get(&event.code)
+                    .is_some_and(|&(at, repeating)| at.elapsed() < hold_time(repeating));
+                self.keys_last_press.insert(event.code, (Instant::now(), repeating));
                 self.pressed_keys.push(event.code);
             }
             KeyEventKind::Repeat => {
-                self.keys_last_press.insert(event.code, Instant::now());
+                self.keys_last_press.insert(event.code, (Instant::now(), true));
             }
             KeyEventKind::Release => {
                 self.has_release_support = true;
@@ -57,7 +66,17 @@ impl SharedInput {
     }
 }
 
-const KEY_TIMEOUT_MS: u128 = 120;
+/// In terminals that don't report key releases, a key counts as held for a
+/// while after each press. Key repeat usually starts about half a second after
+/// the first press (X11 waits 660 ms by default), so the first press has to
+/// last that long or a held key would let go before its repeats begin.
+/// Repeats then usually come every 30 to 50 ms.
+const FIRST_PRESS_HOLD: Duration = Duration::from_millis(700);
+const REPEAT_HOLD: Duration = Duration::from_millis(120);
+
+fn hold_time(repeating: bool) -> Duration {
+    if repeating { REPEAT_HOLD } else { FIRST_PRESS_HOLD }
+}
 
 /// Main-thread input state.
 pub struct InputState {
@@ -89,11 +108,11 @@ impl InputState {
     }
 
     fn is_key_held(&self, key: KeyCode, shared: &SharedInput) -> bool {
-        if let Some(&last_press) = shared.keys_last_press.get(&key) {
+        if let Some(&(last_press, repeating)) = shared.keys_last_press.get(&key) {
             if shared.has_release_support {
                 true
             } else {
-                last_press.elapsed().as_millis() < KEY_TIMEOUT_MS
+                last_press.elapsed() < hold_time(repeating)
             }
         } else {
             false
@@ -164,11 +183,9 @@ impl InputState {
             return target;
         }
 
-        let rate = if target.abs() > current.abs() || target.signum() != current.signum() {
-            ramp_up
-        } else {
-            ramp_down
-        };
+        // Back toward the middle at the return rate, from either side. Out
+        // or across the middle at the push rate.
+        let rate = if target == 0.0 { ramp_down } else { ramp_up };
 
         let delta = (target - current).signum() * rate * dt;
         let new_val = current + delta;
@@ -231,4 +248,24 @@ pub fn spawn_input_thread(shared: Arc<Mutex<SharedInput>>) -> std::thread::JoinH
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::InputState;
+
+    /// Seconds a stick takes to come back to the middle from `start`.
+    fn time_to_center(start: f32) -> f32 {
+        let (mut value, mut t) = (start, 0.0);
+        while value != 0.0 {
+            value = InputState::update_axis(value, false, false, 4.0, 3.0, 0.001);
+            t += 0.001;
+        }
+        t
+    }
+
+    #[test]
+    fn sticks_center_as_fast_from_either_side() {
+        assert!((time_to_center(1.0) - time_to_center(-1.0)).abs() < 0.002);
+    }
 }

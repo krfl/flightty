@@ -111,12 +111,12 @@ const MUTE_FILE: &str = "music.conf";
 
 /// Whether the music was turned off last time.
 pub fn load_muted() -> bool {
-    let path = crate::input::gamepad::config_path().join(MUTE_FILE);
-    std::fs::read_to_string(path).is_ok_and(|s| s.trim() == "off")
+    let Some(dir) = crate::input::gamepad::config_path() else { return false };
+    std::fs::read_to_string(dir.join(MUTE_FILE)).is_ok_and(|s| s.trim() == "off")
 }
 
 pub fn save_muted(muted: bool) {
-    let dir = crate::input::gamepad::config_path();
+    let Some(dir) = crate::input::gamepad::config_path() else { return };
     let _ = std::fs::create_dir_all(&dir);
     let _ = std::fs::write(dir.join(MUTE_FILE), if muted { "off" } else { "on" });
 }

@@ -16,7 +16,7 @@ impl Rates {
     }
 
     /// Rate at full stick, deg/s.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn max_deg_s(&self) -> f32 {
         apply_rate_curve(1.0, self)
     }

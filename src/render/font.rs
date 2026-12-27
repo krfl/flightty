@@ -2,7 +2,7 @@ use crate::render::framebuffer::{Color, Framebuffer};
 
 /// 8x8 bitmap font for HUD rendering into the framebuffer.
 /// Each character is 8 rows of 8 bits (MSB = leftmost pixel).
-const FONT: [([u8; 8], char); 46] = [
+const FONT: [([u8; 8], char); 44] = [
     ([0x3C,0x66,0x6E,0x76,0x66,0x66,0x3C,0x00], '0'),
     ([0x18,0x38,0x18,0x18,0x18,0x18,0x7E,0x00], '1'),
     ([0x3C,0x66,0x06,0x1C,0x30,0x66,0x7E,0x00], '2'),
@@ -46,9 +46,7 @@ const FONT: [([u8; 8], char); 46] = [
     ([0x00,0x00,0x00,0x00,0x00,0x30,0x30,0x00], ','),
     ([0x06,0x0C,0x18,0x30,0x18,0x0C,0x06,0x00], '<'),
     ([0x60,0x30,0x18,0x0C,0x18,0x30,0x60,0x00], '>'),
-    ([0x7C,0x66,0x66,0x7C,0x60,0x60,0x60,0x00], '%'),
     ([0x02,0x06,0x0C,0x18,0x30,0x60,0x40,0x00], '/'),
-    ([0x18,0x3C,0x66,0x66,0x66,0x3C,0x18,0x00], 'o'),
 ];
 
 fn get_glyph(ch: char) -> Option<&'static [u8; 8]> {
@@ -58,24 +56,8 @@ fn get_glyph(ch: char) -> Option<&'static [u8; 8]> {
 
 /// Draw a string into the framebuffer at pixel position (x, y).
 /// `scale` multiplies the 8x8 font size (2 = 16x16 pixels per char).
-pub fn draw_string(
-    fb: &mut Framebuffer,
-    text: &str,
-    mut x: i32,
-    y: i32,
-    color: Color,
-    bg: Option<Color>,
-    scale: u32,
-) {
+pub fn draw_string(fb: &mut Framebuffer, text: &str, mut x: i32, y: i32, color: Color, scale: u32) {
     let char_w = (8 * scale) as i32;
-    let char_h = (8 * scale) as i32;
-
-    // Draw background rectangle if specified
-    if let Some(bg_color) = bg {
-        let pad = scale as i32;
-        let total_w = text.len() as i32 * char_w + pad * 2;
-        fill_rect(fb, x - pad, y - pad, total_w, char_h + pad * 2, bg_color);
-    }
 
     for ch in text.chars() {
         if let Some(glyph) = get_glyph(ch) {

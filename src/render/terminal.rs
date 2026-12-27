@@ -196,17 +196,14 @@ pub fn cleanup_kitty() -> io::Result<()> {
 /// Reusable scratch buffers and transmit state for kitty-protocol rendering.
 ///
 /// Holding the buffers across frames avoids reallocating roughly half a
-/// megabyte every frame, and the stored frame signature lets us skip
-/// retransmitting a frame that is identical to the last one (static menus,
-/// paused scenes). Uses double buffering: it alternates between image IDs 1
-/// and 2 so the old frame stays visible until the new one is fully transmitted
-/// and placed.
+/// megabyte every frame. Uses double buffering: it alternates between image
+/// IDs 1 and 2 so the old frame stays visible until the new one is fully
+/// transmitted and placed.
 pub struct KittyEncoder {
     frame: u32,
     compressed: Vec<u8>,
     encoded: Vec<u8>,
     out: Vec<u8>,
-    prev_sig: Option<(u64, u32, u32)>,
 }
 
 impl KittyEncoder {
@@ -216,7 +213,6 @@ impl KittyEncoder {
             compressed: Vec::new(),
             encoded: Vec::new(),
             out: Vec::new(),
-            prev_sig: None,
         }
     }
 
@@ -224,47 +220,19 @@ impl KittyEncoder {
     /// clearing the screen, so the next frame is always transmitted in full.
     pub fn reset(&mut self) {
         self.frame = 0;
-        self.prev_sig = None;
     }
 
     /// Render the framebuffer via the Kitty Graphics Protocol directly to
-    /// stdout. The HUD is already rasterized into the framebuffer as pixels.
-    ///
-    /// `allow_skip` should be true only on screens that can be static (menus):
-    /// it enables an unchanged-frame check that suppresses redundant transmits.
-    /// During flight the frame changes essentially every time, so the caller
-    /// passes false to skip the hash entirely.
-    pub fn render_frame(
-        &mut self,
-        fb: &Framebuffer,
-        term_cols: u16,
-        term_rows: u16,
-        allow_skip: bool,
-    ) -> io::Result<()> {
+    /// stdout, bypassing ratatui. The HUD is already rasterized into the
+    /// framebuffer as pixels. Every screen has the moving flyby or the flight
+    /// view behind it, so every frame is sent.
+    pub fn render_frame(&mut self, fb: &Framebuffer, term_cols: u16, term_rows: u16) -> io::Result<()> {
         // Reinterpret the framebuffer colors as a tightly packed RGB byte slice.
         // Sound because `Color` is `#[repr(C)]` with three `u8` fields and no
         // padding, so `&[Color]` is exactly `3 * len` contiguous bytes. This
         // feeds the compressor directly, with no per-frame pack copy.
         let rgb: &[u8] = unsafe {
             std::slice::from_raw_parts(fb.color.as_ptr() as *const u8, fb.color.len() * 3)
-        };
-
-        // On potentially static screens, skip retransmitting a byte-identical
-        // frame: the previous placement is still on screen. FNV-1a over the
-        // pixels; only paid when skipping is worthwhile.
-        let sig = if allow_skip {
-            let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-            for &byte in rgb {
-                hash ^= byte as u64;
-                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-            }
-            let sig = (hash, fb.width, fb.height);
-            if self.prev_sig == Some(sig) {
-                return Ok(());
-            }
-            Some(sig)
-        } else {
-            None
         };
 
         let new_id = if self.frame.is_multiple_of(2) { 1 } else { 2 };
@@ -320,7 +288,9 @@ impl KittyEncoder {
             new_id, term_cols, term_rows,
         )?;
 
-        // Step 3: delete old image data (frees terminal memory, no visual effect).
+        // Step 3: take the old image off the screen. Lowercase d=i removes its
+        // placement only. Its data stays until the next frame is sent under
+        // the same id, so the terminal holds two images at most.
         if self.frame > 0 {
             write!(self.out, "\x1b_Ga=d,d=i,i={},q=2\x1b\\", old_id)?;
         }
@@ -331,7 +301,6 @@ impl KittyEncoder {
         stdout.flush()?;
 
         self.frame += 1;
-        self.prev_sig = sig;
         Ok(())
     }
 }

@@ -9,7 +9,7 @@ repository = "https://github.com/krfl/flightty"
 [dependencies]
 ratatui = "0.30"
 crossterm = "0.29"
-nalgebra = "0.33"
+nalgebra = "0.35"
 rand = "0.9"
 base64 = "0.22"
 flate2 = "1"

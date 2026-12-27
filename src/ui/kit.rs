@@ -124,7 +124,7 @@ impl Canvas<'_> {
         let mut buf = [0u8; 4];
         for (i, ch) in text.chars().enumerate() {
             let cx = (x + i as i32 * TITLE_ADVANCE) * u;
-            font::draw_string(self.fb, ch.encode_utf8(&mut buf), cx, y * u, color, None, u as u32);
+            font::draw_string(self.fb, ch.encode_utf8(&mut buf), cx, y * u, color, u as u32);
         }
     }
 

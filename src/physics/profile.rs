@@ -148,15 +148,15 @@ const CHOICE_FILE: &str = "drone.conf";
 
 /// Remember the selected drone next to the controller mappings.
 pub fn save_choice(index: usize) {
-    let dir = crate::input::gamepad::config_path();
+    let Some(dir) = crate::input::gamepad::config_path() else { return };
     let _ = fs::create_dir_all(&dir);
     let _ = fs::write(dir.join(CHOICE_FILE), PROFILES[index % PROFILES.len()].name);
 }
 
 /// Index of the drone saved by `save_choice`, or the first profile.
 pub fn load_choice() -> usize {
-    let path = crate::input::gamepad::config_path().join(CHOICE_FILE);
-    let Ok(name) = fs::read_to_string(path) else { return 0 };
+    let Some(dir) = crate::input::gamepad::config_path() else { return 0 };
+    let Ok(name) = fs::read_to_string(dir.join(CHOICE_FILE)) else { return 0 };
     // Names the drones had before they were renamed after their class.
     let name = match name.trim() {
         "ERA 5 5in" => "5 inch",
