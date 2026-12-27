@@ -75,7 +75,7 @@ flightty draws in one of two ways, and `Tab` switches between them.
 
 Half block mode uses `▀` characters with a foreground and a background color, so each character cell is two pixels. It works in any terminal with truecolor support.
 
-Kitty graphics mode sends real pixels to the terminal, double buffered so it doesn't flicker. flightty asks the terminal at startup whether it supports the protocol and uses it if so. [Kitty](https://sw.kovidgoyal.net/kitty/), [WezTerm](https://wezfurlong.org/wezterm/), [Ghostty](https://ghostty.org/) and Rex all do.
+Kitty graphics mode sends real pixels to the terminal, double buffered so it doesn't flicker. flightty asks the terminal at startup whether it supports the protocol and uses it if so. [Kitty](https://sw.kovidgoyal.net/kitty/), [WezTerm](https://wezfurlong.org/wezterm/), [Ghostty](https://ghostty.org/) and [Rex](https://www.superlogical.com/rex) all do.
 
 ## Settings
 
