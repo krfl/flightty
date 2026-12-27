@@ -489,6 +489,7 @@ fn handle_flying_input(app: &mut App, frame_time: f32, _accumulator: &mut f32) {
     if app.input.was_pressed(KeyCode::Esc) || app.input.was_pressed(KeyCode::Char('q')) {
         app.state = AppState::Menu;
         app.menu.open(Page::Main);
+        app.hud.clear_notices();
         app.needs_clear = true;
         return;
     }

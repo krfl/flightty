@@ -263,9 +263,13 @@ struct Columns {
     arrows: bool,
     /// Right edge of the widest row.
     right: i32,
+    /// Width of a character in the rows' font.
+    advance: i32,
 }
 
-fn columns(rows: &[Row], x0: i32, limit: i32) -> Columns {
+fn columns(rows: &[Row], x0: i32, limit: i32, size: Size) -> Columns {
+    let text_width = |t: &str| size.width(t);
+    let advance = size.advance();
     let label_chars = rows.iter().filter(|r| r.value.is_some()).map(|r| r.label.len() as i32).max().unwrap_or(0);
     // Room for the longest drone name, so nothing shifts as you go through
     // them.
@@ -274,7 +278,7 @@ fn columns(rows: &[Row], x0: i32, limit: i32) -> Columns {
     let value_w = rows
         .iter()
         .filter_map(|r| r.value.as_deref())
-        .map(text_width)
+        .map(&text_width)
         .chain(longest_drone)
         .max()
         .unwrap_or(0);
@@ -282,10 +286,10 @@ fn columns(rows: &[Row], x0: i32, limit: i32) -> Columns {
     let plain_w = plain_w.unwrap_or(0);
     let layouts = [(2, true), (2, false), (1, false)];
     let pick = |&(gap, arrows): &(i32, bool)| {
-        let value_x = x0 + (label_chars + gap) * SMALL_ADVANCE;
+        let value_x = x0 + (label_chars + gap) * advance;
         let tail = if arrows { ARROW_GAP + ARROW_W } else { 0 };
         let right = (value_x + value_w + tail).max(x0 + plain_w);
-        Columns { value_x, ragged: false, arrows, right }
+        Columns { value_x, ragged: false, arrows, right, advance }
     };
     if let Some(c) = layouts.iter().map(pick).find(|c| c.right <= limit) {
         return c;
@@ -293,25 +297,27 @@ fn columns(rows: &[Row], x0: i32, limit: i32) -> Columns {
     let ragged_w = rows
         .iter()
         .map(|r| match (&r.value, r.option) {
-            (Some(_), MenuOption::Drone) => (r.label.len() as i32 + 1) * SMALL_ADVANCE + longest_drone.unwrap_or(0),
-            (Some(v), _) => (r.label.len() as i32 + 1) * SMALL_ADVANCE + text_width(v),
+            (Some(_), MenuOption::Drone) => (r.label.len() as i32 + 1) * advance + longest_drone.unwrap_or(0),
+            (Some(v), _) => (r.label.len() as i32 + 1) * advance + text_width(v),
             (None, _) => text_width(r.label),
         })
         .max()
         .unwrap_or(0);
-    Columns { value_x: x0, ragged: true, arrows: false, right: x0 + ragged_w.max(plain_w) }
+    Columns { value_x: x0, ragged: true, arrows: false, right: x0 + ragged_w.max(plain_w), advance }
 }
 
 impl Columns {
     /// Where the value of `row` starts.
     fn value_x(&self, row: &Row, x0: i32) -> i32 {
-        if self.ragged { x0 + (row.label.len() as i32 + 1) * SMALL_ADVANCE } else { self.value_x }
+        if self.ragged { x0 + (row.label.len() as i32 + 1) * self.advance } else { self.value_x }
     }
 }
 
 /// How the parts stack up the screen, from roomiest to tightest.
 #[derive(Clone, Copy)]
 struct Stack {
+    /// The rows' font.
+    size: Size,
     title: bool,
     /// Room for the line about the picked row under the rows.
     detail: bool,
@@ -322,25 +328,32 @@ struct Stack {
 
 impl Stack {
     fn rows_h(&self) -> i32 {
-        (MAX_ROWS - 1) * self.line + SMALL_HEIGHT
+        (MAX_ROWS - 1) * self.line + self.size.height()
     }
 
     fn height(&self) -> i32 {
         let title = if self.title { TITLE_HEIGHT + self.title_gap } else { 0 };
-        let detail = if self.detail { self.detail_gap + SMALL_HEIGHT } else { 0 };
+        let detail = if self.detail { self.detail_gap + self.size.height() } else { 0 };
         title + self.rows_h() + detail
     }
 }
 
 const STACKS: [Stack; 8] = [
-    Stack { title: true, detail: true, line: 11, title_gap: 11, detail_gap: 8 },
-    Stack { title: true, detail: true, line: 10, title_gap: 7, detail_gap: 6 },
-    Stack { title: true, detail: false, line: 11, title_gap: 10, detail_gap: 0 },
-    Stack { title: true, detail: false, line: 10, title_gap: 7, detail_gap: 0 },
-    Stack { title: true, detail: false, line: 9, title_gap: 6, detail_gap: 0 },
-    Stack { title: false, detail: false, line: 10, title_gap: 0, detail_gap: 0 },
-    Stack { title: false, detail: false, line: 9, title_gap: 0, detail_gap: 0 },
-    Stack { title: false, detail: false, line: 8, title_gap: 0, detail_gap: 0 },
+    Stack { size: Size::Small, title: true, detail: true, line: 11, title_gap: 11, detail_gap: 8 },
+    Stack { size: Size::Small, title: true, detail: true, line: 10, title_gap: 7, detail_gap: 6 },
+    Stack { size: Size::Small, title: true, detail: false, line: 11, title_gap: 10, detail_gap: 0 },
+    Stack { size: Size::Small, title: true, detail: false, line: 10, title_gap: 7, detail_gap: 0 },
+    Stack { size: Size::Small, title: true, detail: false, line: 9, title_gap: 6, detail_gap: 0 },
+    Stack { size: Size::Small, title: false, detail: false, line: 10, title_gap: 0, detail_gap: 0 },
+    Stack { size: Size::Small, title: false, detail: false, line: 9, title_gap: 0, detail_gap: 0 },
+    Stack { size: Size::Small, title: false, detail: false, line: 8, title_gap: 0, detail_gap: 0 },
+];
+
+/// For terminals too small for the rows in the menu font, the HUD's smaller
+/// one.
+const TINY_STACKS: [Stack; 2] = [
+    Stack { size: Size::Tiny, title: false, detail: false, line: 7, title_gap: 0, detail_gap: 0 },
+    Stack { size: Size::Tiny, title: false, detail: false, line: 6, title_gap: 0, detail_gap: 0 },
 ];
 
 /// Draw the menu over the flyby the caller has already put in the
@@ -359,7 +372,6 @@ pub fn render_menu(fb: &mut Framebuffer, view: &MenuView) {
 
     // Across: rows from a left margin, with room for the marker before it.
     let x0 = (w / 12).clamp(8, 24);
-    let cols = columns(&rows, x0, w - 2);
     let title = if page == Page::Main { "FLIGHTTY" } else { "SETTINGS" };
 
     // Down: the strip sits on the bottom edge and the rest is centered in
@@ -368,7 +380,20 @@ pub fn render_menu(fb: &mut Framebuffer, view: &MenuView) {
     let strip_y = h - SMALL_HEIGHT - if roomy { 4 } else { 2 };
     let top = if roomy { 2 } else { 1 };
     let room = strip_y - if roomy { 3 } else { 2 } - top;
-    let stack = STACKS.iter().copied().find(|s| s.height() <= room).unwrap_or(STACKS[STACKS.len() - 1]);
+    // The menu font when the rows fit in it both ways, else the smaller one.
+    let small_cols = columns(&rows, x0, w - 2, Size::Small);
+    let stack = STACKS
+        .iter()
+        .copied()
+        .filter(|_| small_cols.right <= w - 2)
+        .chain(TINY_STACKS)
+        .find(|s| s.height() <= room);
+    let Some(stack) = stack else {
+        shade(fb, u, |_, _| SHADE_TEXT);
+        return;
+    };
+    let size = stack.size;
+    let cols = if size == Size::Small { small_cols } else { columns(&rows, x0, w - 2, size) };
     let mut y = top + (room - stack.height()).max(0) / 2;
     let title_y = y;
     if stack.title {
@@ -407,9 +432,11 @@ pub fn render_menu(fb: &mut Framebuffer, view: &MenuView) {
 
     // The marker, sliding between rows.
     let marker_y = row_y(0) as f32 + state.marker * stack.line as f32;
-    c.fill(x0 - 6, marker_y.round() as i32, 2, SMALL_HEIGHT, ACCENT);
+    c.fill(x0 - 6, marker_y.round() as i32, 2, size.height(), ACCENT);
 
     let flash = state.flash.filter(|f| f.age < FLASH_TIME);
+    // Arrows are five units tall, centered on the text.
+    let arrow_dy = (size.height() - 5) / 2;
     for (i, r) in rows.iter().enumerate() {
         let selected = i == selection;
         let y = row_y(i as i32);
@@ -419,8 +446,8 @@ pub fn render_menu(fb: &mut Framebuffer, view: &MenuView) {
             (true, _) => SELECTED,
             _ => LABEL,
         };
-        c.text(r.label, x0, y, label_color);
-        let mut end = x0 + text_width(r.label);
+        c.write(size, r.label, x0, y, label_color);
+        let mut end = x0 + size.width(r.label);
 
         if let Some(value) = &r.value {
             let value_x = cols.value_x(r, x0);
@@ -436,15 +463,15 @@ pub fn render_menu(fb: &mut Framebuffer, view: &MenuView) {
             if editing {
                 // The digits typed so far and a blinking cursor after them.
                 let typed = state.map_entry.as_deref().unwrap_or("");
-                c.text(typed, value_x, y, ACCENT);
-                end = value_x + typed.len() as i32 * SMALL_ADVANCE;
+                c.write(size, typed, value_x, y, ACCENT);
+                end = value_x + typed.len() as i32 * size.advance();
                 if (state.clock * 2.5) as i32 % 2 == 0 {
-                    c.fill(end, y + SMALL_HEIGHT - 1, 5, 1, ACCENT);
+                    c.fill(end, y + size.height() - 1, size.advance() - 1, 1, ACCENT);
                 }
                 continue;
             }
-            c.text(value, value_x, y, color);
-            end = value_x + text_width(value);
+            c.write(size, value, value_x, y, color);
+            end = value_x + size.width(value);
             if selected && cols.arrows && (r.arrows.0 || r.arrows.1) {
                 for (dir, works) in [(-1, r.arrows.0), (1, r.arrows.1)] {
                     if !works {
@@ -455,12 +482,12 @@ pub fn render_menu(fb: &mut Framebuffer, view: &MenuView) {
                     // The pushed arrow hops a unit outward for a moment.
                     let hop = if pushed.is_some_and(|k| k > 0.6) { dir } else { 0 };
                     let x = if dir < 0 { value_x - ARROW_GAP - ARROW_W } else { end + ARROW_GAP };
-                    c.arrow(x + hop, y + 1, dir > 0, color);
+                    c.arrow(x + hop, y + arrow_dy, dir > 0, color);
                 }
             }
         }
         if selected && r.opens && end + ARROW_GAP + 1 + ARROW_W <= w {
-            c.arrow(end + ARROW_GAP + 1, y + 1, true, ARROW);
+            c.arrow(end + ARROW_GAP + 1, y + arrow_dy, true, ARROW);
         }
     }
 
@@ -606,13 +633,19 @@ impl Strip {
                 c.text(&text, x, y, *color);
             }
             Strip::Keys(hints) => {
-                let mut x = x;
+                // The smaller font if even the first hint won't fit, so a
+                // narrow screen still says what the row's key does.
+                let size = match hints.first() {
+                    Some(h) if x + hint_width_in(Size::Small, h) > right => Size::Tiny,
+                    _ => Size::Small,
+                };
+                let (mut x, y) = (x, y + Size::Small.height() - size.height());
                 for h in hints {
-                    if x + hint_width(h) > right {
+                    if x + hint_width_in(size, h) > right {
                         break;
                     }
-                    draw_hint(c, h, x, y);
-                    x += hint_width(h) + HINT_GAP;
+                    draw_hint_in(c, size, h, x, y);
+                    x += hint_width_in(size, h) + hint_gap(size);
                 }
             }
         }

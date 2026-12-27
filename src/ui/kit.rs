@@ -230,12 +230,12 @@ pub fn radio_status_in(
             if fresh {
                 v.push((format!("● {name} CONNECTED"), RADIO_ON, text_color));
             }
-            v.push((format!("● {name}"), RADIO_ON, text_color));
-            // Just the dot when the name has no room, as long as a few
-            // letters of it would be all that fits.
-            if room < 6 {
-                v.push(("●".into(), RADIO_ON, text_color));
+            // Just the dot when a few letters of the name would be all that
+            // fits.
+            if room >= 6 {
+                v.push((format!("● {name}"), RADIO_ON, text_color));
             }
+            v.push(("●".into(), RADIO_ON, text_color));
             v
         }
         None if fresh => vec![("○ RADIO LOST".into(), ALERT, ALERT), ("○ LOST".into(), ALERT, ALERT)],

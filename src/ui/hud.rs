@@ -108,6 +108,14 @@ impl HudState {
         };
     }
 
+    /// Drop any notice or drone highlight still showing. Their timers only
+    /// run in flight, so without this one left up when leaving would come
+    /// back at the start of the next flight.
+    pub fn clear_notices(&mut self) {
+        self.since_notice = NOTICE_TIME;
+        self.since_drone = DRONE_FLASH;
+    }
+
     pub fn toggle(&mut self) {
         self.visible = !self.visible;
         self.notify(if self.visible { "HUD ON" } else { "HUD OFF" });

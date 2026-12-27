@@ -130,7 +130,7 @@ pub const SMALL_HEIGHT: i32 = 7;
 /// A 5x7 font for menu text, where the 8x8 one is too wide to fit a row on
 /// a small terminal. Each row uses the low five bits, the highest of them on
 /// the left.
-const SMALL: [([u8; 7], char); 54] = [
+const SMALL: [([u8; 7], char); 56] = [
     ([0x0E,0x11,0x13,0x15,0x19,0x11,0x0E], '0'),
     ([0x04,0x0C,0x04,0x04,0x04,0x04,0x0E], '1'),
     ([0x0E,0x11,0x01,0x02,0x04,0x08,0x1F], '2'),
@@ -179,6 +179,8 @@ const SMALL: [([u8; 7], char); 54] = [
     ([0x04,0x04,0x04,0x04,0x04,0x00,0x04], '!'),
     ([0x0E,0x11,0x01,0x02,0x04,0x00,0x04], '?'),
     ([0x00,0x04,0x04,0x1F,0x04,0x04,0x00], '+'),
+    ([0x0E,0x08,0x08,0x08,0x08,0x08,0x0E], '['),
+    ([0x0E,0x02,0x02,0x02,0x02,0x02,0x0E], ']'),
     ([0x04,0x0E,0x15,0x04,0x04,0x04,0x04], '↑'),
     ([0x04,0x04,0x04,0x04,0x15,0x0E,0x04], '↓'),
     ([0x00,0x04,0x08,0x1F,0x08,0x04,0x00], '←'),
@@ -220,7 +222,7 @@ pub const TINY_HEIGHT: i32 = 5;
 /// A 3x5 font for the flight HUD, about two thirds the size of the small
 /// one, for numbers and labels that should stay out of the way. Each row
 /// uses the low three bits, the highest of them on the left.
-const TINY: [([u8; 5], char); 52] = [
+const TINY: [([u8; 5], char); 54] = [
     ([0b111,0b101,0b101,0b101,0b111], '0'),
     ([0b010,0b110,0b010,0b010,0b111], '1'),
     ([0b111,0b001,0b111,0b100,0b111], '2'),
@@ -263,6 +265,8 @@ const TINY: [([u8; 5], char); 52] = [
     ([0b000,0b000,0b111,0b000,0b000], '-'),
     ([0b000,0b010,0b000,0b010,0b000], ':'),
     ([0b001,0b001,0b010,0b100,0b100], '/'),
+    ([0b110,0b100,0b100,0b100,0b110], '['),
+    ([0b011,0b001,0b001,0b001,0b011], ']'),
     ([0b101,0b001,0b010,0b100,0b101], '%'),
     ([0b000,0b010,0b111,0b010,0b000], '+'),
     ([0b010,0b010,0b010,0b000,0b010], '!'),

@@ -77,6 +77,20 @@ enum Push {
     Right,
 }
 
+/// Every step, for measuring the prompts.
+const ALL_STEPS: [Step; 7] = [
+    Step::Connect,
+    Step::Ready,
+    Step::Find(Control::Throttle),
+    Step::Find(Control::Yaw),
+    Step::Find(Control::Pitch),
+    Step::Find(Control::Roll),
+    Step::Review,
+];
+
+/// Smallest stick box worth drawing, units.
+const MIN_STICK: i32 = 10;
+
 /// The two lines that say what to do now. Each fits in 15 characters so it
 /// sits beside the channel list.
 fn prompt(step: Step) -> [&'static str; 2] {
@@ -109,13 +123,21 @@ pub fn render(fb: &mut Framebuffer, view: &SetupView) {
     let title = "RADIO";
     let title_y = if roomy { 7 } else { 1 };
     let steps_y = if roomy { title_y + TITLE_HEIGHT + 10 } else { title_y };
-    let prompt_y = steps_y + SMALL_HEIGHT + if roomy { 6 } else { 2 };
-    let content_y = prompt_y + 2 * (SMALL_HEIGHT + 2) + if roomy { 7 } else { 2 };
+    let content_y_in = |size: Size| {
+        let prompt_y = steps_y + size.height() + if roomy { 6 } else { 2 };
+        (prompt_y, prompt_y + 2 * (size.height() + 2) + if roomy { 7 } else { 2 })
+    };
+    // The steps and the prompt in the menu font if they fit with room for
+    // the sticks under them, otherwise in the smaller one.
+    let widest_prompt = ALL_STEPS.iter().flat_map(|&s| prompt(s)).map(|t| Size::Small.width(t)).max().unwrap_or(0);
+    let small_fits = x0 + widest_prompt <= right && bottom - content_y_in(Size::Small).1 >= MIN_STICK;
+    let size = if small_fits { Size::Small } else { Size::Tiny };
+    let (prompt_y, content_y) = content_y_in(size);
 
     // The flyby stays, dimmed all over since the channels reach across,
     // and darker at the top and bottom edges like the menu.
     let fade_top = strip_y - 14;
-    let band_bottom = steps_y + SMALL_HEIGHT + 4;
+    let band_bottom = steps_y + size.height() + 4;
     shade(fb, u, |_, y| {
         let mut f = SHADE_TEXT;
         if y > fade_top {
@@ -133,7 +155,7 @@ pub fn render(fb: &mut Framebuffer, view: &SetupView) {
         c.title(title, x0, title_y, ACCENT);
         status_left = x0 + title_width(title) + 10;
     }
-    let steps_right = draw_steps(&mut c, view, x0, steps_y);
+    let steps_right = draw_steps(&mut c, view, x0, steps_y, size);
     if !roomy {
         status_left = steps_right + 10;
     }
@@ -141,8 +163,8 @@ pub fn render(fb: &mut Framebuffer, view: &SetupView) {
 
     let [ask, then] = prompt(wizard.step);
     let ask_color = if wizard.step == Step::Review { RADIO_ON } else { SELECTED };
-    c.text(ask, x0, prompt_y, ask_color);
-    c.text(then, x0, prompt_y + SMALL_HEIGHT + 2, DETAIL);
+    c.write(size, ask, x0, prompt_y, ask_color);
+    c.write(size, then, x0, prompt_y + size.height() + 2, DETAIL);
 
     // The sticks as they read now. While looking, only what is found so far
     // moves. Before starting, the saved mapping shows, so a pilot can see
@@ -198,7 +220,7 @@ pub fn render(fb: &mut Framebuffer, view: &SetupView) {
             col = ((room - 2 * 16.min(g_max)) / n).clamp(3, 6);
         }
         let g = g_max.min((room - n * col) / 2).max(0);
-        if g >= 10 {
+        if g >= MIN_STICK {
             gimbal(&mut c, x0, content_y, g, left_xy, left_live, push(left_stick), glow(left_stick));
             gimbal(&mut c, x0 + g + gap, content_y, g, right_xy, right_live, push(right_stick), glow(right_stick));
         }
@@ -236,7 +258,7 @@ pub fn render(fb: &mut Framebuffer, view: &SetupView) {
 
 /// THR YAW PIT ROL across, found ones green, the one being looked for in
 /// the accent and the rest dim. Returns where the last one ends.
-fn draw_steps(c: &mut Canvas, view: &SetupView, x: i32, y: i32) -> i32 {
+fn draw_steps(c: &mut Canvas, view: &SetupView, x: i32, y: i32, size: Size) -> i32 {
     let wizard = view.wizard;
     let mut x = x;
     for (i, control) in Control::ALL.into_iter().enumerate() {
@@ -250,10 +272,10 @@ fn draw_steps(c: &mut Canvas, view: &SetupView, x: i32, y: i32) -> i32 {
         };
         // A short bar under the step being looked for.
         if wizard.step == Step::Find(control) {
-            c.fill(x, y + SMALL_HEIGHT + 1, text_width(control.short()), 1, ACCENT);
+            c.fill(x, y + size.height() + 1, size.width(control.short()), 1, ACCENT);
         }
-        c.text(control.short(), x, y, color);
-        x += text_width(control.short()) + if i < 3 { SMALL_ADVANCE + 1 } else { 0 };
+        c.write(size, control.short(), x, y, color);
+        x += size.width(control.short()) + if i < 3 { size.advance() + 1 } else { 0 };
     }
     x
 }
