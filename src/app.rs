@@ -93,7 +93,9 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(scene: Scene, kitty_supported: bool) -> Self {
+    /// Starts in half block mode; call `set_kitty_support` once the terminal
+    /// has been asked.
+    pub fn new(scene: Scene) -> Self {
         let profile_index = profile::load_choice();
         let config = PROFILES[profile_index].config;
         let physics = PhysicsWorld::new(&scene.colliders, scene.spawn_position, scene.spawn_orientation, &config);
@@ -110,7 +112,7 @@ impl App {
             input: InputState::new(),
             gamepad,
             gamepad_retry_at: std::time::Instant::now(),
-            render_mode: if kitty_supported { RenderMode::Kitty } else { RenderMode::HalfBlock },
+            render_mode: RenderMode::HalfBlock,
             kitty: KittyEncoder::new(),
             raster_verts: Vec::new(),
             draw_order: Vec::new(),
@@ -122,7 +124,7 @@ impl App {
             setup: Wizard::new(false),
             setup_flash: SetupFlash::new(),
             needs_clear: false,
-            kitty_supported,
+            kitty_supported: false,
             sound: SoundManager::new(),
             muted: crate::audio::music::load_muted(),
             flight_controls_armed: false,
@@ -201,6 +203,12 @@ impl App {
         self.scene = scene;
         self.menu_camera_s = 0.0;
         self.reset();
+    }
+
+    /// Use kitty graphics if the terminal has them.
+    pub fn set_kitty_support(&mut self, supported: bool) {
+        self.kitty_supported = supported;
+        self.render_mode = if supported { RenderMode::Kitty } else { RenderMode::HalfBlock };
     }
 
     /// Switch between kitty graphics and half blocks, if kitty is there.

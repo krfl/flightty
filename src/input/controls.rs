@@ -1,7 +1,8 @@
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Smoothed analog stick state derived from binary keyboard input.
 pub struct StickState {
@@ -180,17 +181,52 @@ impl InputState {
     }
 }
 
+/// Set when the player asks to quit from outside the menu: Ctrl-C, or a
+/// signal like the terminal window closing.
+static QUIT: AtomicBool = AtomicBool::new(false);
+
+pub fn quit_requested() -> bool {
+    QUIT.load(Ordering::Relaxed)
+}
+
+/// Turn SIGINT, SIGTERM and SIGHUP into a quit request, so the game loop
+/// ends normally and the terminal gets put back.
+pub fn catch_quit_signals() {
+    #[cfg(unix)]
+    {
+        extern "C" fn on_signal(_: libc::c_int) {
+            QUIT.store(true, Ordering::Relaxed);
+        }
+        let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            // SAFETY: the handler only stores to an atomic, which is
+            // async-signal-safe.
+            unsafe {
+                libc::signal(sig, handler);
+            }
+        }
+    }
+}
+
 /// Spawn the input polling thread.
 pub fn spawn_input_thread(shared: Arc<Mutex<SharedInput>>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         use crossterm::event::{self, Event};
-        use std::time::Duration;
 
         loop {
             if event::poll(Duration::from_millis(5)).unwrap_or(false) {
-                if let Ok(Event::Key(key)) = event::read() {
-                    let mut shared = shared.lock().unwrap();
-                    shared.handle_key_event(key);
+                match event::read() {
+                    // Raw mode turns Ctrl-C into an ordinary key.
+                    Ok(Event::Key(key))
+                        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) =>
+                    {
+                        QUIT.store(true, Ordering::Relaxed);
+                    }
+                    Ok(Event::Key(key)) => shared.lock().unwrap().handle_key_event(key),
+                    // Keys let go while the window is in the background never
+                    // send their release, so count them all as let go.
+                    Ok(Event::FocusLost) => shared.lock().unwrap().keys_last_press.clear(),
+                    _ => {}
                 }
             }
         }

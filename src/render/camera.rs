@@ -36,9 +36,25 @@ const MAX_VERTICAL_FOV_DEG: f32 = 100.0;
 /// wide terminal than on a tall one. Fixing the horizontal FOV instead and
 /// solving for the vertical keeps the view consistent across window shapes.
 pub fn projection_matrix(hfov_deg: f32, aspect: f32) -> Matrix4<f32> {
+    // A terminal with no columns or rows gives an aspect of 0, infinity or
+    // NaN, and Perspective3 panics on 0.
+    let aspect = if aspect.is_finite() { aspect.max(1e-3) } else { 1.0 };
     let half_h = (hfov_deg.to_radians() * 0.5).tan();
-    let vfov = 2.0 * (half_h / aspect.max(1e-3)).atan();
+    let vfov = 2.0 * (half_h / aspect).atan();
     let vfov = vfov.min(MAX_VERTICAL_FOV_DEG.to_radians());
     Perspective3::new(aspect, vfov, 0.05, 200.0).to_homogeneous()
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::projection_matrix;
+
+    #[test]
+    fn empty_terminal_gives_a_usable_projection() {
+        for aspect in [0.0, f32::INFINITY, f32::NAN, 2.0] {
+            let m = projection_matrix(110.0, aspect);
+            assert!(m.iter().all(|v| v.is_finite()), "aspect {aspect}");
+        }
+    }
+}

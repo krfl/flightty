@@ -45,6 +45,9 @@ pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
     let _input_handle = crate::input::controls::spawn_input_thread(input_shared);
 
     loop {
+        if crate::input::controls::quit_requested() {
+            break;
+        }
         let now = Instant::now();
         let frame_time = now.duration_since(last_time).as_secs_f32().min(MAX_FRAME_TIME);
         last_time = now;
@@ -74,10 +77,6 @@ pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
             }
             None => {}
         }
-
-        // Get terminal size + resize framebuffer
-        let size = terminal.size()?;
-        app.resize_framebuffer(size.width, size.height);
 
         // Keep the music going unless it is muted.
         if !app.muted {
@@ -117,6 +116,11 @@ pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
         if app.state != state_before {
             continue;
         }
+
+        // Size the framebuffer after input, so a render mode switch this frame
+        // is drawn at the new mode's size.
+        let size = terminal.size()?;
+        app.resize_framebuffer(size.width, size.height);
 
         // Render current state
         match app.state {

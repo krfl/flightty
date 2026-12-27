@@ -185,9 +185,8 @@ impl Widget for FpvView<'_> {
     }
 }
 
-/// Render framebuffer via Kitty Graphics Protocol directly to stdout.
-/// Bypasses ratatui by writing escape sequences directly.
-/// Delete all kitty graphics images (call when leaving kitty mode or exiting).
+/// Delete every kitty graphics image and its data. Called at startup, when
+/// leaving kitty mode, when clearing the screen and on the way out.
 pub fn cleanup_kitty() -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     write!(stdout, "\x1b_Ga=d,d=A,q=2\x1b\\")?;
