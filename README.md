@@ -45,7 +45,7 @@ The menu opens over a camera flying the current course. Pick FLY to take off fro
 | `N` | Next drone |
 | `V` | Hide or show the HUD |
 | `M` | Music off and on |
-| `[` / `]` | Previous / next track |
+| `[` / `]` | Previous / next track (a few seconds into a track, `[` starts it over) |
 | `Tab` | Switch render mode |
 | `Esc` | Back to the menu |
 

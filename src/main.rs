@@ -58,6 +58,9 @@ fn main() -> io::Result<()> {
     // Clear away any images left on screen by an earlier run that didn't get
     // to clean up.
     let _ = render::terminal::cleanup_kitty();
+    // Anything printed to stderr from here on would land on top of the game,
+    // like the audio library's message when headphones are unplugged.
+    stderr::silence();
 
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
@@ -82,9 +85,55 @@ impl Drop for TerminalGuard {
 /// Undo everything `main` did to the terminal. Each step is tried even if an
 /// earlier one fails, and it is safe to run more than once.
 fn restore_terminal() {
+    stderr::restore();
     let mut stdout = io::stdout();
     let _ = render::terminal::cleanup_kitty();
     let _ = execute!(stdout, PopKeyboardEnhancementFlags);
     let _ = execute!(stdout, DisableFocusChange, LeaveAlternateScreen, crossterm::cursor::Show);
     let _ = disable_raw_mode();
+}
+
+/// Sends stderr to /dev/null while the game has the screen, and back again
+/// after, so a panic message still shows.
+#[cfg(unix)]
+mod stderr {
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    /// A copy of the real stderr while it is silenced, else -1.
+    static SAVED: AtomicI32 = AtomicI32::new(-1);
+
+    pub fn silence() {
+        // SAFETY: plain calls on file descriptors this process owns.
+        unsafe {
+            let saved = libc::dup(libc::STDERR_FILENO);
+            if saved < 0 {
+                return;
+            }
+            let null = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY);
+            if null < 0 {
+                libc::close(saved);
+                return;
+            }
+            libc::dup2(null, libc::STDERR_FILENO);
+            libc::close(null);
+            SAVED.store(saved, Ordering::SeqCst);
+        }
+    }
+
+    pub fn restore() {
+        let saved = SAVED.swap(-1, Ordering::SeqCst);
+        if saved >= 0 {
+            // SAFETY: `saved` came from `dup` above and is closed only here.
+            unsafe {
+                libc::dup2(saved, libc::STDERR_FILENO);
+                libc::close(saved);
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+mod stderr {
+    pub fn silence() {}
+    pub fn restore() {}
 }

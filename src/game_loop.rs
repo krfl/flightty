@@ -290,9 +290,12 @@ fn handle_menu_input(app: &mut App) {
         show_change(app, MenuOption::Drone, 1, format!("DRONE {}", app.drone_label()));
     }
     if music_key {
-        toggle_music(app);
-        let notice = if app.muted { "MUSIC OFF" } else { "MUSIC ON" };
-        show_change(app, MenuOption::Music, 1, notice.into());
+        let notice = toggle_music(app);
+        if notice == NO_SOUND {
+            app.menu.notify(notice);
+        } else {
+            show_change(app, MenuOption::Music, 1, notice.into());
+        }
     }
     if let Some(forward) = track_key {
         if let Some(notice) = skip_track(app, forward) {
@@ -353,7 +356,9 @@ fn handle_menu_input(app: &mut App) {
             app.needs_clear = true;
         }
         MenuOption::Music if change != 0 || enter => {
-            toggle_music(app);
+            if toggle_music(app) == NO_SOUND {
+                app.menu.notify(NO_SOUND);
+            }
             app.menu.changed(option, if change == 0 { 1 } else { change });
         }
         MenuOption::Screen if change != 0 || enter => switch_screen(app, if change == 0 { 1 } else { change }),
@@ -405,13 +410,22 @@ fn show_change(app: &mut App, option: MenuOption, dir: i32, notice: String) {
     }
 }
 
-fn toggle_music(app: &mut App) {
+/// What the music keys say when there is no sound device to play on.
+const NO_SOUND: &str = "NO SOUND";
+
+/// Returns what to tell the pilot.
+fn toggle_music(app: &mut App) -> &'static str {
     app.muted = !app.muted;
     crate::audio::music::save_muted(app.muted);
     // Turning it back on carries on from the same spot at the top of the
     // next frame.
     if let Some(sound) = app.sound.as_mut().filter(|_| app.muted) {
         sound.pause();
+    }
+    match (app.muted, app.sound.is_some()) {
+        (true, _) => "MUSIC OFF",
+        (false, true) => "MUSIC ON",
+        (false, false) => NO_SOUND,
     }
 }
 
@@ -432,7 +446,9 @@ fn skip_track(app: &mut App, forward: bool) -> Option<String> {
     if app.muted {
         return Some("MUSIC OFF".into());
     }
-    let sound = app.sound.as_mut()?;
+    let Some(sound) = app.sound.as_mut() else {
+        return Some(NO_SOUND.into());
+    };
     if forward {
         sound.next();
     } else {
@@ -519,8 +535,8 @@ fn handle_flying_input(app: &mut App, frame_time: f32) {
 
     // Music on and off, and the track before or after
     if app.input.was_pressed(KeyCode::Char('m')) {
-        toggle_music(app);
-        app.hud.notify(if app.muted { "MUSIC OFF" } else { "MUSIC ON" });
+        let notice = toggle_music(app);
+        app.hud.notify(notice);
     }
     if let Some(forward) = track_key(app) {
         if let Some(notice) = skip_track(app, forward) {
