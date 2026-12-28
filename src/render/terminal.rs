@@ -18,13 +18,14 @@ pub enum RenderMode {
 }
 
 /// Source-image resolution for kitty mode, in framebuffer pixels per terminal
-/// cell. The kitty placement scales this image to fill the cell grid (`c=`/`r=`),
-/// so it is decoupled from the on-screen size: lowering it shrinks the
-/// framebuffer and cuts per-frame pack/compress/encode/transmit cost roughly
-/// quadratically, at the price of a softer image. Keep the ratio at 1:2 so
-/// pixels stay square and the aspect matches half-block mode. (2, 4) is full
-/// quality; (1, 2) quarters the cost.
-pub const KITTY_CELL_PX: (u32, u32) = (2, 4);
+/// cell. The terminal stretches the image to fill the cell grid (`c=`/`r=`)
+/// and smooths it as it does, so more pixels per cell gives a sharper picture
+/// for more work and more bytes per frame. At 4x8 a 200x55 terminal gets an
+/// 800x440 image, which takes about 2.6 ms to draw, compress and encode and
+/// sends about 35 KB a frame. Keep the ratio at 1:2 so pixels
+/// stay square and the aspect matches half block mode. The menu and HUD are
+/// sized in cells, so they look the same at any setting.
+pub const KITTY_CELL_PX: (u32, u32) = (4, 8);
 
 impl RenderMode {
     /// Pixel dimensions per terminal cell.
