@@ -22,6 +22,9 @@ impl Rates {
     }
 }
 
+/// Betaflight's default rate limit, deg/s. Its rate curve never goes past it.
+const RATE_LIMIT: f32 = 1998.0;
+
 /// Convert a stick deflection in [-1, 1] to a rate setpoint in deg/s using the
 /// same formula as Betaflight's `applyBetaflightRates`.
 pub fn apply_rate_curve(stick: f32, rates: &Rates) -> f32 {
@@ -43,7 +46,7 @@ pub fn apply_rate_curve(stick: f32, rates: &Rates) -> f32 {
         let factor = 1.0 / (1.0 - cmd.abs() * rates.super_rate).clamp(0.01, 1.0);
         rate *= factor;
     }
-    rate
+    rate.clamp(-RATE_LIMIT, RATE_LIMIT)
 }
 
 #[cfg(test)]
@@ -56,6 +59,13 @@ mod tests {
         assert!((r.max_deg_s() - 666.7).abs() < 0.5);
         assert_eq!(apply_rate_curve(0.0, &r), 0.0);
         assert!((apply_rate_curve(-1.0, &r) + 666.7).abs() < 0.5);
+    }
+
+    #[test]
+    fn rates_stop_at_the_limit() {
+        let wild = Rates::new(2.55, 0.75, 0.0);
+        assert_eq!(wild.max_deg_s(), 1998.0);
+        assert_eq!(apply_rate_curve(-1.0, &wild), -1998.0);
     }
 
     #[test]

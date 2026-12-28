@@ -73,6 +73,10 @@ const STILL: f32 = 0.02;
 const REST: f32 = 0.3;
 /// A throttle reading past this either way is at that end of its travel.
 const END: f32 = 0.6;
+/// How long a stick step waits on a channel that sits still away from the
+/// middle before letting it go, s. A switch flipped on the way does that
+/// and never comes back.
+const PARKED: f32 = 1.0;
 
 pub struct Wizard {
     pub step: Step,
@@ -180,6 +184,15 @@ impl Wizard {
 
         self.still_for = if (value - self.last).abs() < STILL { self.still_for + dt } else { 0.0 };
         self.last = value;
+
+        // Let a parked channel go and forget how far it moved, so only moving
+        // it again counts. A stick held at full and then let go is found
+        // all the same, from the end back to the middle.
+        if control != Control::Throttle && value.abs() > CENTERED && self.still_for > PARKED {
+            self.candidate = None;
+            self.seen.insert(code, (value, value));
+            return;
+        }
 
         // Which way the stick went from where it rests.
         let pushed = if control == Control::Throttle {
@@ -293,6 +306,32 @@ mod tests {
         feed(&mut w, &mut channels, 2, &[1.0]);
         assert_eq!(w.step, Step::Find(Control::Yaw));
         assert_eq!(w.candidate, Some(2));
+    }
+
+    #[test]
+    fn a_switch_flipped_first_does_not_hold_up_a_stick() {
+        let mut channels: BTreeMap<u32, f32> = [(1, -1.0), (2, 0.0), (6, -1.0)].into();
+        let mut w = Wizard::new(true);
+        w.start();
+        feed(&mut w, &mut channels, 1, &[-1.0, 1.0, -1.0]);
+        // A switch goes from one end to the other and stays there, then yaw
+        // is pushed left and let go.
+        feed(&mut w, &mut channels, 6, &[1.0, 1.0, 1.0]);
+        feed(&mut w, &mut channels, 2, &[-0.5, -1.0, -0.2, 0.0]);
+        assert_eq!(w.step, Step::Find(Control::Pitch));
+        assert_eq!(w.found[1], Some(Found { code: 2, inverted: true }));
+    }
+
+    #[test]
+    fn a_stick_held_at_full_is_still_found() {
+        let mut channels: BTreeMap<u32, f32> = [(1, -1.0), (2, 0.0)].into();
+        let mut w = Wizard::new(true);
+        w.start();
+        feed(&mut w, &mut channels, 1, &[-1.0, 1.0, -1.0]);
+        feed(&mut w, &mut channels, 2, &[0.5, 1.0, 1.0, 1.0, 1.0]);
+        feed(&mut w, &mut channels, 2, &[0.5, 0.0]);
+        assert_eq!(w.step, Step::Find(Control::Pitch));
+        assert_eq!(w.found[1], Some(Found { code: 2, inverted: false }));
     }
 
     #[test]

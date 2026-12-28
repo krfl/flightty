@@ -317,6 +317,7 @@ fn handle_menu_input(app: &mut App) {
     match option {
         MenuOption::Fly if enter => {
             app.reset();
+            app.input.release_keys();
             app.state = AppState::Flying;
             app.needs_clear = true;
         }

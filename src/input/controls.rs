@@ -102,6 +102,13 @@ impl InputState {
         self.pressed.append(&mut shared.pressed_keys);
     }
 
+    /// Forget every key counted as held. Without release events a key
+    /// pressed in the menu still counts as held for a moment, and the menu
+    /// shares keys with flying, so a flight starts from here.
+    pub fn release_keys(&self) {
+        self.shared.lock().unwrap().keys_last_press.clear();
+    }
+
     /// Check if a key was pressed this frame (one-shot).
     pub fn was_pressed(&self, key: KeyCode) -> bool {
         self.pressed.contains(&key)
