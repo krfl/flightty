@@ -90,6 +90,9 @@ const ALL_STEPS: [Step; 7] = [
 
 /// Smallest stick box worth drawing, units.
 const MIN_STICK: i32 = 10;
+/// Largest stick box, units. Past this the boxes outgrow the text around
+/// them on a big screen.
+const MAX_STICK: i32 = 40;
 
 /// The two lines that say what to do now. Each fits in 15 characters so it
 /// sits beside the channel list.
@@ -106,7 +109,7 @@ fn prompt(step: Step) -> [&'static str; 2] {
 }
 
 pub fn render(fb: &mut Framebuffer, view: &SetupView) {
-    let (u, w, h) = units(fb, view.render_mode);
+    let (u, w, h) = menu_units(fb, view.render_mode);
     if w < 48 || h < 40 {
         shade(fb, u, |_, _| SHADE_TEXT);
         return;
@@ -138,6 +141,12 @@ pub fn render(fb: &mut Framebuffer, view: &SetupView) {
     // and darker at the top and bottom edges like the menu.
     let fade_top = strip_y - 14;
     let band_bottom = steps_y + size.height() + 4;
+
+    // With the title on its own line and room to spare under the biggest
+    // sticks, the steps, the prompt and the sticks move down to the middle
+    // of that room, like the menu's rows.
+    let shift = if roomy { (bottom - content_y - MAX_STICK).max(0) / 2 } else { 0 };
+    let (steps_y, prompt_y, content_y) = (steps_y + shift, prompt_y + shift, content_y + shift);
     shade(fb, u, |_, y| {
         let mut f = SHADE_TEXT;
         if y > fade_top {
@@ -202,7 +211,7 @@ pub fn render(fb: &mut Framebuffer, view: &SetupView) {
         // Channels in a list down the right, from the steps line to the
         // bottom. Sticks under the prompt on the left.
         let list_x = right - LIST_W;
-        let g = (bottom - content_y).min((list_x - 8 - x0 - gap) / 2).max(0);
+        let g = (bottom - content_y).min((list_x - 8 - x0 - gap) / 2).clamp(0, MAX_STICK);
         if g >= 12 {
             gimbal(&mut c, x0, content_y, g, left_xy, left_live, push(left_stick), glow(left_stick));
             gimbal(&mut c, x0 + g + gap, content_y, g, right_xy, right_live, push(right_stick), glow(right_stick));
@@ -219,7 +228,7 @@ pub fn render(fb: &mut Framebuffer, view: &SetupView) {
         if (room - n * col) / 2 < 16.min(g_max) {
             col = ((room - 2 * 16.min(g_max)) / n).clamp(3, 6);
         }
-        let g = g_max.min((room - n * col) / 2).max(0);
+        let g = g_max.min((room - n * col) / 2).clamp(0, MAX_STICK);
         if g >= MIN_STICK {
             gimbal(&mut c, x0, content_y, g, left_xy, left_live, push(left_stick), glow(left_stick));
             gimbal(&mut c, x0 + g + gap, content_y, g, right_xy, right_live, push(right_stick), glow(right_stick));

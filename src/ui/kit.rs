@@ -80,9 +80,7 @@ impl Size {
     }
 }
 
-/// Draws in menu units. One unit is one framebuffer pixel in half block mode
-/// at the smallest size and a 2x2 block in kitty mode, so the menu covers the
-/// same terminal cells either way.
+/// Draws in units of `u` framebuffer pixels: see `units` and `menu_units`.
 pub struct Canvas<'a> {
     pub fb: &'a mut Framebuffer,
     pub u: i32,
@@ -346,12 +344,25 @@ pub fn draw_hint_in(c: &mut Canvas, size: Size, (cap, label): &Hint, x: i32, y: 
     c.write(size, label, x + cw + 4 * pad, y, DIM);
 }
 
-/// Menu units for a framebuffer: the pixels per unit, then the width and
+/// HUD units for a framebuffer: the pixels per unit, then the width and
 /// height in units. Text stays the same size in terminal cells in both
 /// render modes and grows on a very big terminal.
 pub fn units(fb: &Framebuffer, mode: RenderMode) -> (i32, i32, i32) {
     let px = mode.cell_pixels().0.max(1) as i32;
     let scale = ((fb.width as i32 / px) / 200).min((fb.height as i32 / px) / 110).clamp(1, 3);
     let u = px * scale;
+    (u, fb.width as i32 / u, fb.height as i32 / u)
+}
+
+/// Units for the menu and the radio setup screen. In kitty mode these are
+/// half the size of the HUD's: kitty draws real pixels, so the text stays
+/// sharp, and the course behind the menu gets most of the screen. Half block
+/// mode keeps the HUD's units.
+pub fn menu_units(fb: &Framebuffer, mode: RenderMode) -> (i32, i32, i32) {
+    let (u, ..) = units(fb, mode);
+    let u = match mode {
+        RenderMode::Kitty => (u / 2).max(1),
+        RenderMode::HalfBlock => u,
+    };
     (u, fb.width as i32 / u, fb.height as i32 / u)
 }

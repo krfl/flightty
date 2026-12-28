@@ -16,6 +16,8 @@ use crate::ui::kit::*;
 /// Rows on the longest page. Both pages are laid out as if they had this
 /// many, so the title stays put when you switch between them.
 const MAX_ROWS: i32 = 5;
+/// Most space left above the title, units.
+const MAX_TOP_GAP: i32 = 8;
 /// Longest map seed you can type.
 pub const MAP_DIGITS: usize = 6;
 
@@ -359,7 +361,7 @@ const TINY_STACKS: [Stack; 2] = [
 /// Draw the menu over the flyby the caller has already put in the
 /// framebuffer.
 pub fn render_menu(fb: &mut Framebuffer, view: &MenuView) {
-    let (u, w, h) = units(fb, view.render_mode);
+    let (u, w, h) = menu_units(fb, view.render_mode);
     if w < 48 || h < 40 {
         shade(fb, u, |_, _| SHADE_TEXT);
         return;
@@ -374,8 +376,8 @@ pub fn render_menu(fb: &mut Framebuffer, view: &MenuView) {
     let x0 = (w / 12).clamp(8, 24);
     let title = if page == Page::Main { "FLIGHTTY" } else { "SETTINGS" };
 
-    // Down: the strip sits on the bottom edge and the rest is centered in
-    // what is left, dropping the detail line and then the title when short.
+    // Down: the strip sits on the bottom edge and the rest goes in what is
+    // left, dropping the detail line and then the title when short.
     let roomy = h >= 80;
     let strip_y = h - SMALL_HEIGHT - if roomy { 4 } else { 2 };
     let top = if roomy { 2 } else { 1 };
@@ -394,12 +396,14 @@ pub fn render_menu(fb: &mut Framebuffer, view: &MenuView) {
     };
     let size = stack.size;
     let cols = if size == Size::Small { small_cols } else { columns(&rows, x0, w - 2, size) };
-    let mut y = top + (room - stack.height()).max(0) / 2;
-    let title_y = y;
-    if stack.title {
-        y += TITLE_HEIGHT + stack.title_gap;
-    }
-    let rows_y = y;
+    // The title and the radio status keep to the top corners. The rows and
+    // the line under them sit in the middle of the height, but never closer
+    // to the title than its gap. On a screen they nearly fill, that puts
+    // everything in one centered block.
+    let title_y = top + ((room - stack.height()).max(0) / 2).min(MAX_TOP_GAP);
+    let below_title = if stack.title { title_y + TITLE_HEIGHT + stack.title_gap } else { title_y };
+    let block_h = stack.height() - (below_title - title_y);
+    let rows_y = below_title.max(top + (room - block_h) / 2);
     let row_y = |i: i32| rows_y + i * stack.line;
     let detail_y = row_y(rows.len() as i32 - 1) + SMALL_HEIGHT + stack.detail_gap;
 
