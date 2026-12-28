@@ -400,7 +400,8 @@ pub fn render_menu(fb: &mut Framebuffer, view: &MenuView) {
         Size::Small => &[],
         Size::Tiny => &COMPACT_STACKS,
     };
-    let stack = preferred.iter().copied().chain(TINY_STACKS).find(|s| s.height() <= room);
+    let title_fits = |s: &Stack| !s.title || x0 + s.size.title_width(title) <= w - 2;
+    let stack = preferred.iter().copied().chain(TINY_STACKS).find(|s| s.height() <= room && title_fits(s));
     let Some(stack) = stack else {
         shade(fb, u, |_, _| SHADE_TEXT);
         return;

@@ -354,6 +354,18 @@ pub fn render(fb: &mut Framebuffer, v: &HudView) {
         Phase::Pad => v.hud.visible,
         Phase::Disarmed | Phase::Crashed => true,
     };
+    // The notice, top middle, fading out. On a narrow screen it starts after
+    // the timer instead of running into it, and the radio chip keeps clear
+    // of it.
+    let notice = (v.hud.since_notice < NOTICE_TIME && !v.hud.notice.is_empty()).then(|| {
+        let text = v.hud.notice.as_str();
+        let tw = Size::Tiny.width(text);
+        (text, ((w - tw) / 2).max(timer_end + 4), tw)
+    });
+    if let Some((_, x, tw)) = notice {
+        chip_left = chip_left.max(x + tw + 6);
+    }
+
     let fresh = v.radio_changed < RADIO_FLASH_TIME;
     let right = w - f.mx;
     if v.controller.is_some() && (instruments || cards) || fresh {
@@ -367,13 +379,8 @@ pub fn render(fb: &mut Framebuffer, v: &HudView) {
         card(&mut c, v, &f, phase);
     }
 
-    // The notice, top middle, fading out. On a narrow screen it starts after
-    // the timer instead of running into it.
-    if v.hud.since_notice < NOTICE_TIME && !v.hud.notice.is_empty() {
+    if let Some((text, x, tw)) = notice {
         let k = v.hud.since_notice / NOTICE_TIME;
-        let text = v.hud.notice.as_str();
-        let tw = Size::Tiny.width(text);
-        let x = ((w - tw) / 2).max(timer_end + 4);
         soften(&mut c, x, f.top, tw, TINY_HEIGHT, 0.5);
         c.tiny(text, x, f.top, ACCENT.lerp(LABEL, k * k));
     }

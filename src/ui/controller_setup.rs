@@ -159,9 +159,11 @@ pub fn render(fb: &mut Framebuffer, view: &SetupView) {
     let size = if font == Size::Small && small_fits { Size::Small } else { Size::Tiny };
     let Rows { strip_y, bottom, title_y, steps_y, prompt_y, content_y } = layout(roomy, size);
     let max_stick = max_stick(font);
-    // The channel list goes down the right when there is room for it
-    // beside the sticks.
-    let wide = w >= 170 && roomy;
+    // The channel list goes down the right when there is room for it beside
+    // the steps and the prompt.
+    let text_w = ALL_STEPS.iter().flat_map(|&s| prompt(s)).map(|t| size.width(t)).max().unwrap_or(0).max(steps_width(size));
+    let list_x = right - list_w(size);
+    let wide = w >= 170 && roomy && x0 + text_w + sp.of(8) <= list_x;
 
     // The flyby stays, dimmed all over since the channels reach across,
     // and darker at the top and bottom edges like the menu.
@@ -237,7 +239,6 @@ pub fn render(fb: &mut Framebuffer, view: &SetupView) {
     if wide {
         // Channels in a list down the right, from the steps line to the
         // bottom. Sticks under the prompt on the left.
-        let list_x = right - list_w(size);
         let g = (bottom - content_y).min((list_x - sp.of(8) - x0 - gap) / 2).clamp(0, max_stick);
         if g >= 12 {
             gimbal(&mut c, x0, content_y, g, left_xy, left_live, push(left_stick), glow(left_stick));
@@ -290,6 +291,11 @@ pub fn render(fb: &mut Framebuffer, view: &SetupView) {
             draw_hints_in(&mut c, font, &back, right - back_w, strip_y);
         }
     }
+}
+
+/// How wide `draw_steps` draws in `size`.
+fn steps_width(size: Size) -> i32 {
+    Control::ALL.into_iter().map(|c| size.width(c.short())).sum::<i32>() + 3 * (size.advance() + 1)
 }
 
 /// THR YAW PIT ROL across, found ones green, the one being looked for in
@@ -440,6 +446,8 @@ fn channel_bars(
         c.fill(bx + inner, from, bar_w - 2 * inner, len.max(1), color);
         if let Some(control) = found {
             let letter = &control.short()[..1];
+            // The tiny font under bars too thin for this one.
+            let size = if bar_w >= size.advance() - 1 { size } else { Size::Tiny };
             let glyph_w = size.advance() - 1;
             c.write(size, letter, bx + (bar_w - glyph_w) / 2, bottom - size.height(), color);
         }
