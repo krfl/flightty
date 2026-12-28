@@ -35,6 +35,8 @@ const MENU_FLYBY_SPEED: f32 = 12.0;
 const MENU_FLYBY_LOOK_AHEAD: f32 = 14.0;
 /// How often to retry opening the gamepad backend when it failed at startup.
 const GAMEPAD_RETRY_INTERVAL: Duration = Duration::from_secs(2);
+/// How often to look for a sound device when there was none.
+const SOUND_RETRY_INTERVAL: Duration = Duration::from_secs(3);
 
 pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> std::io::Result<()> {
     let mut accumulator = 0.0f32;
@@ -93,7 +95,12 @@ pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
             None => {}
         }
 
-        // Keep the music going unless it is muted.
+        // Keep the music going unless it is muted. With no sound device,
+        // look for one now and then, in case one gets plugged in.
+        if app.sound.is_none() && !app.muted && app.sound_retry_at <= now {
+            app.sound = crate::audio::music::SoundManager::new();
+            app.sound_retry_at = now + SOUND_RETRY_INTERVAL;
+        }
         if !app.muted {
             if let Some(ref mut sound) = app.sound {
                 sound.play();

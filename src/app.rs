@@ -66,6 +66,8 @@ pub struct App {
     pub gamepad: Option<GamepadInput>,
     /// When to next try opening the gamepad backend if `gamepad` is None.
     pub gamepad_retry_at: std::time::Instant,
+    /// When to next look for a sound device, while there is none.
+    pub sound_retry_at: std::time::Instant,
     pub render_mode: RenderMode,
     pub kitty: KittyEncoder,
     /// Reusable per-mesh clip-space vertex scratch for the rasterizer.
@@ -112,6 +114,7 @@ impl App {
             input: InputState::new(),
             gamepad,
             gamepad_retry_at: std::time::Instant::now(),
+            sound_retry_at: std::time::Instant::now(),
             render_mode: RenderMode::HalfBlock,
             kitty: KittyEncoder::new(),
             raster_verts: Vec::new(),
