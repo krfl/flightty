@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use crate::input::controls::StickState;
 use crate::input::setup::{Control, Step, Wizard};
-use crate::render::font::{SMALL_ADVANCE, SMALL_HEIGHT};
+use crate::render::font::SMALL_ADVANCE;
 use crate::render::framebuffer::{Color, Framebuffer};
 use crate::render::terminal::RenderMode;
 use crate::ui::kit::*;
@@ -88,11 +88,27 @@ const ALL_STEPS: [Step; 7] = [
     Step::Review,
 ];
 
+/// Where things go down the screen, units.
+#[derive(Clone, Copy)]
+struct Rows {
+    strip_y: i32,
+    bottom: i32,
+    title_y: i32,
+    steps_y: i32,
+    prompt_y: i32,
+    content_y: i32,
+}
+
 /// Smallest stick box worth drawing, units.
 const MIN_STICK: i32 = 10;
-/// Largest stick box, units. Past this the boxes outgrow the text around
-/// them on a big screen.
-const MAX_STICK: i32 = 40;
+/// Largest stick box over text in `font`, units. Past this the boxes
+/// outgrow the text around them on a big screen.
+fn max_stick(font: Size) -> i32 {
+    match font {
+        Size::Small => 40,
+        Size::Tiny => 24,
+    }
+}
 
 /// The two lines that say what to do now. Each fits in 15 characters so it
 /// sits beside the channel list.
@@ -109,51 +125,62 @@ fn prompt(step: Step) -> [&'static str; 2] {
 }
 
 pub fn render(fb: &mut Framebuffer, view: &SetupView) {
-    let (u, w, h) = menu_units(fb, view.render_mode);
+    let (u, w, h, font) = menu_units(fb, view.render_mode);
     if w < 48 || h < 40 {
         shade(fb, u, |_, _| SHADE_TEXT);
         return;
     }
     let wizard = view.wizard;
-    let roomy = h >= 80;
-    let wide = w >= 170 && roomy;
-    let x0 = (w / 12).clamp(8, 24);
-    let right = w - x0.min(16);
-    let strip_y = h - SMALL_HEIGHT - if roomy { 4 } else { 2 };
-    let bottom = strip_y - if roomy { 5 } else { 3 };
+    let sp = Space::new(font);
+    let x0k = (sp.kitty(w) / 12).clamp(8, 24);
+    let x0 = sp.of(x0k);
+    let right = w - sp.of(x0k.min(16));
 
-    // Down the left: title, the four sticks as steps, then what to do.
+    // Down the left: title, the four sticks as steps, then what to do. The
+    // roomy layout gives the title its own line and more air round it all,
+    // as long as the sticks still fit under it.
     let title = "RADIO";
-    let title_y = if roomy { 7 } else { 1 };
-    let steps_y = if roomy { title_y + TITLE_HEIGHT + 10 } else { title_y };
-    let content_y_in = |size: Size| {
-        let prompt_y = steps_y + size.height() + if roomy { 6 } else { 2 };
-        (prompt_y, prompt_y + 2 * (size.height() + 2) + if roomy { 7 } else { 2 })
+    let layout = |roomy: bool, size: Size| {
+        let pick = |a: i32, b: i32| sp.of(if roomy { a } else { b });
+        let strip_y = h - font.height() - pick(4, 2);
+        let bottom = strip_y - pick(5, 3);
+        let title_y = pick(7, 1);
+        let steps_y = if roomy { title_y + font.title_height() + sp.of(10) } else { title_y };
+        let prompt_y = steps_y + size.height() + pick(6, 2);
+        let content_y = prompt_y + 2 * (size.height() + 2) + pick(7, 2);
+        Rows { strip_y, bottom, title_y, steps_y, prompt_y, content_y }
     };
-    // The steps and the prompt in the menu font if they fit with room for
-    // the sticks under them, otherwise in the smaller one.
+    let sticks_fit = |rows: Rows| rows.bottom - rows.content_y >= MIN_STICK;
+    let roomy = sp.kitty(h) >= 80 && sticks_fit(layout(true, Size::Tiny));
+    // The steps, the prompt and the channels in the screen's font if they
+    // fit with room for the sticks under them, otherwise in the tiny one.
     let widest_prompt = ALL_STEPS.iter().flat_map(|&s| prompt(s)).map(|t| Size::Small.width(t)).max().unwrap_or(0);
-    let small_fits = x0 + widest_prompt <= right && bottom - content_y_in(Size::Small).1 >= MIN_STICK;
-    let size = if small_fits { Size::Small } else { Size::Tiny };
-    let (prompt_y, content_y) = content_y_in(size);
+    let small_fits = x0 + widest_prompt <= right && sticks_fit(layout(roomy, Size::Small));
+    let size = if font == Size::Small && small_fits { Size::Small } else { Size::Tiny };
+    let Rows { strip_y, bottom, title_y, steps_y, prompt_y, content_y } = layout(roomy, size);
+    let max_stick = max_stick(font);
+    // The channel list goes down the right when there is room for it
+    // beside the sticks.
+    let wide = w >= 170 && roomy;
 
     // The flyby stays, dimmed all over since the channels reach across,
     // and darker at the top and bottom edges like the menu.
-    let fade_top = strip_y - 14;
-    let band_bottom = steps_y + size.height() + 4;
+    let fade_top = strip_y - sp.of(14);
+    let band_bottom = steps_y + size.height() + sp.of(4);
+    let fade = sp.of(12) as f32;
 
     // With the title on its own line and room to spare under the biggest
     // sticks, the steps, the prompt and the sticks move down to the middle
     // of that room, like the menu's rows.
-    let shift = if roomy { (bottom - content_y - MAX_STICK).max(0) / 2 } else { 0 };
+    let shift = if roomy { (bottom - content_y - max_stick).max(0) / 2 } else { 0 };
     let (steps_y, prompt_y, content_y) = (steps_y + shift, prompt_y + shift, content_y + shift);
     shade(fb, u, |_, y| {
         let mut f = SHADE_TEXT;
         if y > fade_top {
-            f *= 1.0 - SHADE_STRIP * ((y - fade_top) as f32 / 12.0).min(1.0);
+            f *= 1.0 - SHADE_STRIP * ((y - fade_top) as f32 / fade).min(1.0);
         }
         if y < band_bottom {
-            f *= 1.0 - SHADE_BAND * ((band_bottom - y) as f32 / 12.0).min(1.0);
+            f *= 1.0 - SHADE_BAND * ((band_bottom - y) as f32 / fade).min(1.0);
         }
         f
     });
@@ -161,14 +188,14 @@ pub fn render(fb: &mut Framebuffer, view: &SetupView) {
     let mut c = Canvas { fb, u };
     let mut status_left = x0;
     if roomy {
-        c.title(title, x0, title_y, ACCENT);
-        status_left = x0 + title_width(title) + 10;
+        c.heading(font, title, x0, title_y, ACCENT);
+        status_left = x0 + font.title_width(title) + sp.of(10);
     }
     let steps_right = draw_steps(&mut c, view, x0, steps_y, size);
     if !roomy {
-        status_left = steps_right + 10;
+        status_left = steps_right + sp.of(10);
     }
-    radio_status(&mut c, view.controller, view.radio_changed, right, title_y + 1, status_left);
+    radio_status(&mut c, font, view.controller, view.radio_changed, right, title_y + 1, status_left);
 
     let [ask, then] = prompt(wizard.step);
     let ask_color = if wizard.step == Step::Review { RADIO_ON } else { SELECTED };
@@ -205,18 +232,18 @@ pub fn render(fb: &mut Framebuffer, view: &SetupView) {
     let right_xy = (sticks.roll, -sticks.pitch);
     let left_live = live[0] || live[1];
     let right_live = live[2] || live[3];
-    let gap = if roomy { 8 } else { 5 };
+    let gap = sp.of(if roomy { 8 } else { 5 });
 
     if wide {
         // Channels in a list down the right, from the steps line to the
         // bottom. Sticks under the prompt on the left.
-        let list_x = right - LIST_W;
-        let g = (bottom - content_y).min((list_x - 8 - x0 - gap) / 2).clamp(0, MAX_STICK);
+        let list_x = right - list_w(size);
+        let g = (bottom - content_y).min((list_x - sp.of(8) - x0 - gap) / 2).clamp(0, max_stick);
         if g >= 12 {
             gimbal(&mut c, x0, content_y, g, left_xy, left_live, push(left_stick), glow(left_stick));
             gimbal(&mut c, x0 + g + gap, content_y, g, right_xy, right_live, push(right_stick), glow(right_stick));
         }
-        channel_list(&mut c, view, channels, list_x, steps_y, bottom);
+        channel_list(&mut c, view, channels, list_x, steps_y, bottom, size);
     } else {
         // Sticks and a row of upright channel bars side by side.
         // Bars six units apart leave room for a letter under each. If that
@@ -228,13 +255,13 @@ pub fn render(fb: &mut Framebuffer, view: &SetupView) {
         if (room - n * col) / 2 < 16.min(g_max) {
             col = ((room - 2 * 16.min(g_max)) / n).clamp(3, 6);
         }
-        let g = g_max.min((room - n * col) / 2).clamp(0, MAX_STICK);
+        let g = g_max.min((room - n * col) / 2).clamp(0, max_stick);
         if g >= MIN_STICK {
             gimbal(&mut c, x0, content_y, g, left_xy, left_live, push(left_stick), glow(left_stick));
             gimbal(&mut c, x0 + g + gap, content_y, g, right_xy, right_live, push(right_stick), glow(right_stick));
         }
         let mixer_x = x0 + 2 * g + 2 * gap;
-        channel_bars(&mut c, view, channels, mixer_x, content_y, right, bottom);
+        channel_bars(&mut c, view, channels, mixer_x, content_y, right, bottom, size);
     }
 
     // Keys along the bottom: what this step wants on the left, the way out
@@ -247,20 +274,20 @@ pub fn render(fb: &mut Framebuffer, view: &SetupView) {
         Step::Review => (vec![hint(pick, "SAVE"), hint("R", "REDO")], hint("ESC", "BACK")),
     };
     let back = vec![back];
-    let back_w = hints_width(&back);
+    let back_w = hints_width_in(font, &back);
     if actions.is_empty() {
-        draw_hints(&mut c, &back, x0, strip_y);
+        draw_hints_in(&mut c, font, &back, x0, strip_y);
     } else {
         let mut x = x0;
         for h in &actions {
-            if x + hint_width(h) > right {
+            if x + hint_width_in(font, h) > right {
                 break;
             }
-            draw_hint(&mut c, h, x, strip_y);
-            x += hint_width(h) + HINT_GAP;
+            draw_hint_in(&mut c, font, h, x, strip_y);
+            x += hint_width_in(font, h) + hint_gap(font);
         }
         if x + 3 + back_w <= right {
-            draw_hints(&mut c, &back, right - back_w, strip_y);
+            draw_hints_in(&mut c, font, &back, right - back_w, strip_y);
         }
     }
 }
@@ -312,8 +339,11 @@ fn gimbal(c: &mut Canvas, x: i32, y: i32, g: i32, xy: (f32, f32), live: bool, pu
     c.fill(px - dot / 2, py - dot / 2, dot, dot, color);
 }
 
-/// Width of the channel list: "CH16", a bar and a stick name.
-const LIST_W: i32 = 4 * SMALL_ADVANCE - 1 + 3 + BAR_W + 4 + 3 * SMALL_ADVANCE - 1;
+/// Width of the channel list in `size`: "CH16", a bar and a stick name.
+fn list_w(size: Size) -> i32 {
+    let a = size.advance();
+    4 * a - 1 + 3 + BAR_W + 4 + 3 * a - 1
+}
 const BAR_W: i32 = 22;
 
 /// The color of a channel's bar and the stick it was found for.
@@ -348,33 +378,45 @@ fn visible(view: &SetupView, channels: &BTreeMap<u32, f32>, room: usize) -> Vec<
 
 /// Each channel the radio has reported, as many as fit between `top` and
 /// `bottom`, with a bar for its value and the stick it was found for.
-fn channel_list(c: &mut Canvas, view: &SetupView, channels: &BTreeMap<u32, f32>, x: i32, top: i32, bottom: i32) {
+fn channel_list(c: &mut Canvas, view: &SetupView, channels: &BTreeMap<u32, f32>, x: i32, top: i32, bottom: i32, size: Size) {
     if channels.is_empty() {
         return;
     }
-    let line = 9;
+    let line = size.height() + 2;
     let room = ((bottom - top + 2) / line).max(1) as usize;
-    let bar_x = x + 4 * SMALL_ADVANCE + 2;
+    let bar_x = x + 4 * size.advance() + 2;
     for (i, (n, code, value)) in visible(view, channels, room).into_iter().enumerate() {
         let y = top + i as i32 * line;
+        // The bar is five units tall, centered on the text.
+        let bar_y = y + (size.height() - 5) / 2;
         let (color, found) = channel_color(view, code);
         let moving = view.wizard.candidate == Some(code);
-        c.text(&format!("CH{n}"), x, y, if moving { SELECTED } else { LABEL });
-        c.shade(bar_x, y + 1, BAR_W, 5, 0.45);
-        c.outline(bar_x, y + 1, BAR_W, 5, FRAME);
+        c.write(size, &format!("CH{n}"), x, y, if moving { SELECTED } else { LABEL });
+        c.shade(bar_x, bar_y, BAR_W, 5, 0.45);
+        c.outline(bar_x, bar_y, BAR_W, 5, FRAME);
         let mid = bar_x + BAR_W / 2;
         let reach = (value.clamp(-1.0, 1.0) * (BAR_W / 2 - 1) as f32).round() as i32;
         let (from, len) = if reach < 0 { (mid + reach, -reach) } else { (mid, reach) };
-        c.fill(from, y + 2, len.max(1), 3, color);
+        c.fill(from, bar_y + 1, len.max(1), 3, color);
         if let Some(control) = found {
-            c.text(control.short(), bar_x + BAR_W + 4, y, color);
+            c.write(size, control.short(), bar_x + BAR_W + 4, y, color);
         }
     }
 }
 
 /// The channels as a row of thin upright bars, for when there is no room
 /// for the list. Found ones get their stick's first letter underneath.
-fn channel_bars(c: &mut Canvas, view: &SetupView, channels: &BTreeMap<u32, f32>, x: i32, top: i32, right: i32, bottom: i32) {
+#[allow(clippy::too_many_arguments)]
+fn channel_bars(
+    c: &mut Canvas,
+    view: &SetupView,
+    channels: &BTreeMap<u32, f32>,
+    x: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    size: Size,
+) {
     if channels.is_empty() {
         return;
     }
@@ -382,7 +424,7 @@ fn channel_bars(c: &mut Canvas, view: &SetupView, channels: &BTreeMap<u32, f32>,
     let col = ((right - x) / n).clamp(3, 6);
     let room = ((right - x) / col).max(1) as usize;
     let bar_w = (col - 1).min(SMALL_ADVANCE - 1);
-    let h = bottom - top - SMALL_HEIGHT - 2;
+    let h = bottom - top - size.height() - 2;
     if h < 6 {
         return;
     }
@@ -398,7 +440,8 @@ fn channel_bars(c: &mut Canvas, view: &SetupView, channels: &BTreeMap<u32, f32>,
         c.fill(bx + inner, from, bar_w - 2 * inner, len.max(1), color);
         if let Some(control) = found {
             let letter = &control.short()[..1];
-            c.text(letter, bx + (bar_w - 5) / 2, bottom - SMALL_HEIGHT, color);
+            let glyph_w = size.advance() - 1;
+            c.write(size, letter, bx + (bar_w - glyph_w) / 2, bottom - size.height(), color);
         }
     }
 }

@@ -357,7 +357,7 @@ pub fn render(fb: &mut Framebuffer, v: &HudView) {
     let fresh = v.radio_changed < RADIO_FLASH_TIME;
     let right = w - f.mx;
     if v.controller.is_some() && (instruments || cards) || fresh {
-        radio_status_in(&mut c, Size::Tiny, v.controller, v.radio_changed, right, f.top, chip_left);
+        radio_status(&mut c, Size::Tiny, v.controller, v.radio_changed, right, f.top, chip_left);
     } else if cards {
         let text = "○ KEYBOARD";
         chip(&mut c, Size::Tiny, text, DIM, DIM, right - Size::Tiny.width(text), f.top);

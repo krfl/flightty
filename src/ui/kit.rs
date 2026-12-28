@@ -78,6 +78,22 @@ impl Size {
             Size::Tiny => font::tiny_width(text, 1),
         }
     }
+
+    /// Height of the title over text in this font: the bold 8x8 font over
+    /// the menu font, the menu font spaced out over the tiny one.
+    pub fn title_height(self) -> i32 {
+        match self {
+            Size::Small => TITLE_HEIGHT,
+            Size::Tiny => SMALL_HEIGHT,
+        }
+    }
+
+    pub fn title_width(self, text: &str) -> i32 {
+        match self {
+            Size::Small => title_width(text),
+            Size::Tiny => spaced_width(text),
+        }
+    }
 }
 
 /// Draws in units of `u` framebuffer pixels: see `units` and `menu_units`.
@@ -123,6 +139,14 @@ impl Canvas<'_> {
         for (i, ch) in text.chars().enumerate() {
             let cx = (x + i as i32 * TITLE_ADVANCE) * u;
             font::draw_string(self.fb, ch.encode_utf8(&mut buf), cx, y * u, color, u as u32);
+        }
+    }
+
+    /// A title to go over text in `size`: see `Size::title_height`.
+    pub fn heading(&mut self, size: Size, text: &str, x: i32, y: i32, color: Color) {
+        match size {
+            Size::Small => self.title(text, x, y, color),
+            Size::Tiny => self.spaced(text, x, y, color),
         }
     }
 
@@ -202,13 +226,8 @@ pub fn shade(fb: &mut Framebuffer, u: i32, factor: impl Fn(i32, i32) -> f32) {
 /// A dot and the radio's name, right aligned at `right`, or a hollow dot
 /// when there is none. Left out if it would reach past `left_limit`.
 /// `since_change` is how long ago the radio came or went, s.
-pub fn radio_status(c: &mut Canvas, controller: Option<&str>, since_change: f32, right: i32, y: i32, left_limit: i32) {
-    radio_status_in(c, Size::Small, controller, since_change, right, y, left_limit);
-}
-
-/// `radio_status` in either font.
 #[allow(clippy::too_many_arguments)]
-pub fn radio_status_in(
+pub fn radio_status(
     c: &mut Canvas,
     size: Size,
     controller: Option<&str>,
@@ -286,23 +305,6 @@ pub fn hint(cap: &str, label: &str) -> Hint {
 /// Space between hints.
 pub const HINT_GAP: i32 = 9;
 
-pub fn hint_width(h: &Hint) -> i32 {
-    hint_width_in(Size::Small, h)
-}
-
-pub fn hints_width(hints: &[Hint]) -> i32 {
-    hints_width_in(Size::Small, hints)
-}
-
-pub fn draw_hints(c: &mut Canvas, hints: &[Hint], x: i32, y: i32) {
-    draw_hints_in(c, Size::Small, hints, x, y);
-}
-
-/// A key on a dark cap, then what it does.
-pub fn draw_hint(c: &mut Canvas, h: &Hint, x: i32, y: i32) {
-    draw_hint_in(c, Size::Small, h, x, y);
-}
-
 /// Room round the text on a key cap and between the cap and its label, for
 /// each font.
 fn cap_pad(size: Size) -> i32 {
@@ -336,6 +338,7 @@ pub fn draw_hints_in(c: &mut Canvas, size: Size, hints: &[Hint], mut x: i32, y: 
     }
 }
 
+/// A key on a dark cap, then what it does.
 pub fn draw_hint_in(c: &mut Canvas, size: Size, (cap, label): &Hint, x: i32, y: i32) {
     let pad = cap_pad(size);
     let cw = size.width(cap);
@@ -354,15 +357,38 @@ pub fn units(fb: &Framebuffer, mode: RenderMode) -> (i32, i32, i32) {
     (u, fb.width as i32 / u, fb.height as i32 / u)
 }
 
-/// Units for the menu and the radio setup screen. In kitty mode these are
-/// half the size of the HUD's: kitty draws real pixels, so the text stays
-/// sharp, and the course behind the menu gets most of the screen. Half block
-/// mode keeps the HUD's units.
-pub fn menu_units(fb: &Framebuffer, mode: RenderMode) -> (i32, i32, i32) {
+/// Spacing on the menu screens is written in kitty mode's units. A screen
+/// drawn a font smaller is in half block mode, where a unit covers twice
+/// the cells, so its gaps are halved to cover about the same cells.
+#[derive(Clone, Copy)]
+pub struct Space(i32);
+
+impl Space {
+    pub fn new(font: Size) -> Self {
+        Space(match font {
+            Size::Small => 1,
+            Size::Tiny => 2,
+        })
+    }
+
+    /// A gap of `v` kitty units, rounded up.
+    pub fn of(self, v: i32) -> i32 {
+        (v + self.0 - 1) / self.0
+    }
+
+    /// A length in this screen's units as kitty units.
+    pub fn kitty(self, v: i32) -> i32 {
+        v * self.0
+    }
+}
+
+/// Units for the menu and the radio setup screen: the pixels per unit, the
+/// width and height in units and the font for their text. Both screens are
+/// drawn smaller than the HUD, so the course behind them gets most of the
+/// screen. Kitty mode has the pixels to halve the unit and keep the fonts. Half block mode at one pixel per unit can't go smaller, so it
+/// keeps the unit and draws the text a font smaller instead.
+pub fn menu_units(fb: &Framebuffer, mode: RenderMode) -> (i32, i32, i32, Size) {
     let (u, ..) = units(fb, mode);
-    let u = match mode {
-        RenderMode::Kitty => (u / 2).max(1),
-        RenderMode::HalfBlock => u,
-    };
-    (u, fb.width as i32 / u, fb.height as i32 / u)
+    let (u, font) = if u >= 2 { (u / 2, Size::Small) } else { (1, Size::Tiny) };
+    (u, fb.width as i32 / u, fb.height as i32 / u, font)
 }

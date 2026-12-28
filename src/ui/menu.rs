@@ -8,7 +8,6 @@
 
 use crate::app::{MenuOption, MAIN_OPTIONS, SETTINGS_OPTIONS};
 use crate::physics::profile::PROFILES;
-use crate::render::font::{SMALL_ADVANCE, SMALL_HEIGHT};
 use crate::render::framebuffer::{Color, Framebuffer};
 use crate::render::terminal::RenderMode;
 use crate::ui::kit::*;
@@ -334,7 +333,7 @@ impl Stack {
     }
 
     fn height(&self) -> i32 {
-        let title = if self.title { TITLE_HEIGHT + self.title_gap } else { 0 };
+        let title = if self.title { self.size.title_height() + self.title_gap } else { 0 };
         let detail = if self.detail { self.detail_gap + self.size.height() } else { 0 };
         title + self.rows_h() + detail
     }
@@ -351,6 +350,15 @@ const STACKS: [Stack; 8] = [
     Stack { size: Size::Small, title: false, detail: false, line: 8, title_gap: 0, detail_gap: 0 },
 ];
 
+/// The stacks for half block mode, where the menu is drawn a font smaller.
+const COMPACT_STACKS: [Stack; 5] = [
+    Stack { size: Size::Tiny, title: true, detail: true, line: 7, title_gap: 6, detail_gap: 4 },
+    Stack { size: Size::Tiny, title: true, detail: true, line: 7, title_gap: 4, detail_gap: 3 },
+    Stack { size: Size::Tiny, title: true, detail: false, line: 7, title_gap: 4, detail_gap: 0 },
+    Stack { size: Size::Tiny, title: true, detail: false, line: 6, title_gap: 3, detail_gap: 0 },
+    Stack { size: Size::Tiny, title: true, detail: false, line: 6, title_gap: 2, detail_gap: 0 },
+];
+
 /// For terminals too small for the rows in the menu font, the HUD's smaller
 /// one.
 const TINY_STACKS: [Stack; 2] = [
@@ -361,7 +369,7 @@ const TINY_STACKS: [Stack; 2] = [
 /// Draw the menu over the flyby the caller has already put in the
 /// framebuffer.
 pub fn render_menu(fb: &mut Framebuffer, view: &MenuView) {
-    let (u, w, h) = menu_units(fb, view.render_mode);
+    let (u, w, h, font) = menu_units(fb, view.render_mode);
     if w < 48 || h < 40 {
         shade(fb, u, |_, _| SHADE_TEXT);
         return;
@@ -373,23 +381,26 @@ pub fn render_menu(fb: &mut Framebuffer, view: &MenuView) {
     let picked = &rows[selection];
 
     // Across: rows from a left margin, with room for the marker before it.
-    let x0 = (w / 12).clamp(8, 24);
+    let sp = Space::new(font);
+    let x0k = (sp.kitty(w) / 12).clamp(8, 24);
+    let x0 = sp.of(x0k);
     let title = if page == Page::Main { "FLIGHTTY" } else { "SETTINGS" };
 
     // Down: the strip sits on the bottom edge and the rest goes in what is
     // left, dropping the detail line and then the title when short.
-    let roomy = h >= 80;
-    let strip_y = h - SMALL_HEIGHT - if roomy { 4 } else { 2 };
-    let top = if roomy { 2 } else { 1 };
-    let room = strip_y - if roomy { 3 } else { 2 } - top;
-    // The menu font when the rows fit in it both ways, else the smaller one.
+    let roomy = sp.kitty(h) >= 80;
+    let strip_y = h - font.height() - sp.of(if roomy { 4 } else { 2 });
+    let top = sp.of(if roomy { 2 } else { 1 });
+    let room = strip_y - sp.of(if roomy { 3 } else { 2 }) - top;
+    // The screen's font when the rows fit in it both ways, else the tiny
+    // font without the title.
     let small_cols = columns(&rows, x0, w - 2, Size::Small);
-    let stack = STACKS
-        .iter()
-        .copied()
-        .filter(|_| small_cols.right <= w - 2)
-        .chain(TINY_STACKS)
-        .find(|s| s.height() <= room);
+    let preferred: &[Stack] = match font {
+        Size::Small if small_cols.right <= w - 2 => &STACKS,
+        Size::Small => &[],
+        Size::Tiny => &COMPACT_STACKS,
+    };
+    let stack = preferred.iter().copied().chain(TINY_STACKS).find(|s| s.height() <= room);
     let Some(stack) = stack else {
         shade(fb, u, |_, _| SHADE_TEXT);
         return;
@@ -400,30 +411,31 @@ pub fn render_menu(fb: &mut Framebuffer, view: &MenuView) {
     // the line under them sit in the middle of the height, but never closer
     // to the title than its gap. On a screen they nearly fill, that puts
     // everything in one centered block.
-    let title_y = top + ((room - stack.height()).max(0) / 2).min(MAX_TOP_GAP);
-    let below_title = if stack.title { title_y + TITLE_HEIGHT + stack.title_gap } else { title_y };
+    let title_y = top + ((room - stack.height()).max(0) / 2).min(sp.of(MAX_TOP_GAP));
+    let below_title = if stack.title { title_y + size.title_height() + stack.title_gap } else { title_y };
     let block_h = stack.height() - (below_title - title_y);
     let rows_y = below_title.max(top + (room - block_h) / 2);
     let row_y = |i: i32| rows_y + i * stack.line;
-    let detail_y = row_y(rows.len() as i32 - 1) + SMALL_HEIGHT + stack.detail_gap;
+    let detail_y = row_y(rows.len() as i32 - 1) + size.height() + stack.detail_gap;
 
     // Shade the flyby: dark behind the text, easing off to the right so the
     // course still carries the screen, and darker again along the top and
     // bottom edges for the radio status and the strip.
-    let text_end = cols.right.max(if stack.title { x0 + title_width(title) } else { 0 });
+    let text_end = cols.right.max(if stack.title { x0 + size.title_width(title) } else { 0 });
     let ramp = (w as f32 * 0.3).max(1.0);
-    let fade_top = strip_y - 14;
-    let band_bottom = if stack.title { title_y + TITLE_HEIGHT + 8 } else { 0 };
+    let fade_top = strip_y - sp.of(14);
+    let band_bottom = if stack.title { title_y + size.title_height() + sp.of(8) } else { 0 };
+    let fade = sp.of(12) as f32;
     shade(fb, u, |x, y| {
         let t = ((x - text_end) as f32 / ramp).clamp(0.0, 1.0);
         let t = t * t * (3.0 - 2.0 * t);
         let mut f = SHADE_TEXT + (SHADE_OPEN - SHADE_TEXT) * t;
         if y > fade_top {
-            let b = ((y - fade_top) as f32 / 12.0).min(1.0);
+            let b = ((y - fade_top) as f32 / fade).min(1.0);
             f *= 1.0 - SHADE_STRIP * b;
         }
         if y < band_bottom {
-            let b = ((band_bottom - y) as f32 / 12.0).min(1.0);
+            let b = ((band_bottom - y) as f32 / fade).min(1.0);
             f *= 1.0 - SHADE_BAND * b;
         }
         f
@@ -431,12 +443,12 @@ pub fn render_menu(fb: &mut Framebuffer, view: &MenuView) {
 
     let mut c = Canvas { fb, u };
     if stack.title {
-        c.title(title, x0, title_y, ACCENT);
+        c.heading(size, title, x0, title_y, ACCENT);
     }
 
-    // The marker, sliding between rows.
+    // The marker, sliding between rows, a letter's width before them.
     let marker_y = row_y(0) as f32 + state.marker * stack.line as f32;
-    c.fill(x0 - 6, marker_y.round() as i32, 2, size.height(), ACCENT);
+    c.fill(x0 - font.advance(), marker_y.round() as i32, sp.of(2), size.height(), ACCENT);
 
     let flash = state.flash.filter(|f| f.age < FLASH_TIME);
     // Arrows are five units tall, centered on the text.
@@ -499,15 +511,16 @@ pub fn render_menu(fb: &mut Framebuffer, view: &MenuView) {
     let detail_room = (text_end + (ramp * 0.75) as i32).min(w - x0) - x0;
     let detail = detail(view, picked)
         .filter(|_| stack.detail)
-        .and_then(|(variants, color)| variants.into_iter().find(|t| text_width(t) <= detail_room).map(|t| (t, color)));
+        .and_then(|(variants, color)| variants.into_iter().find(|t| size.width(t) <= detail_room).map(|t| (t, color)));
     if let Some((text, color)) = &detail {
-        c.text(text, x0, detail_y, *color);
+        c.write(size, text, x0, detail_y, *color);
     }
 
     // Radio status, top right on the title line.
-    let chip_right = w - x0.min(16);
+    let chip_right = w - sp.of(x0k.min(16));
     if stack.title && page == Page::Main {
-        radio_status(&mut c, view.controller, state.radio_changed, chip_right, title_y + 1, x0 + title_width(title) + 10);
+        let left_limit = x0 + size.title_width(title) + sp.of(10);
+        radio_status(&mut c, size, view.controller, state.radio_changed, chip_right, title_y + 1, left_limit);
     }
 
     // The strip: what the row does on the left, how to move on the right.
@@ -516,13 +529,13 @@ pub fn render_menu(fb: &mut Framebuffer, view: &MenuView) {
     } else {
         Strip::Keys(action_hints(view, picked))
     };
-    let left_w = left.width();
+    let left_w = left.width(font);
     let nav = nav_hints(view);
-    let nav_w = hints_width(&nav);
-    if x0 + left_w + 12 + nav_w <= chip_right {
-        draw_hints(&mut c, &nav, chip_right - nav_w, strip_y);
+    let nav_w = hints_width_in(font, &nav);
+    if x0 + left_w + sp.of(12) + nav_w <= chip_right {
+        draw_hints_in(&mut c, font, &nav, chip_right - nav_w, strip_y);
     }
-    left.draw(&mut c, x0, strip_y, chip_right);
+    left.draw(&mut c, font, x0, strip_y, chip_right);
 }
 
 /// A few ways to say something about the picked row, longest first, and the
@@ -621,29 +634,30 @@ enum Strip {
 }
 
 impl Strip {
-    fn width(&self) -> i32 {
+    fn width(&self, font: Size) -> i32 {
         match self {
-            Strip::Text(text, _) => text_width(text),
-            Strip::Keys(hints) => hints_width(hints),
+            Strip::Text(text, _) => font.width(text),
+            Strip::Keys(hints) => hints_width_in(font, hints),
         }
     }
 
-    /// Draw from `x`, leaving out whatever would reach past `right`.
-    fn draw(&self, c: &mut Canvas, x: i32, y: i32, right: i32) {
+    /// Draw in `font` from `x`, leaving out whatever would reach past
+    /// `right`.
+    fn draw(&self, c: &mut Canvas, font: Size, x: i32, y: i32, right: i32) {
         match self {
             Strip::Text(text, color) => {
-                let fit = ((right - x + 1) / SMALL_ADVANCE).max(0) as usize;
+                let fit = ((right - x + 1) / font.advance()).max(0) as usize;
                 let text: String = text.chars().take(fit).collect();
-                c.text(&text, x, y, *color);
+                c.write(font, &text, x, y, *color);
             }
             Strip::Keys(hints) => {
-                // The smaller font if even the first hint won't fit, so a
+                // The tiny font if even the first hint won't fit, so a
                 // narrow screen still says what the row's key does.
                 let size = match hints.first() {
-                    Some(h) if x + hint_width_in(Size::Small, h) > right => Size::Tiny,
-                    _ => Size::Small,
+                    Some(h) if x + hint_width_in(font, h) > right => Size::Tiny,
+                    _ => font,
                 };
-                let (mut x, y) = (x, y + Size::Small.height() - size.height());
+                let (mut x, y) = (x, y + font.height() - size.height());
                 for h in hints {
                     if x + hint_width_in(size, h) > right {
                         break;
