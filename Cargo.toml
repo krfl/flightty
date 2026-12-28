@@ -5,6 +5,8 @@ edition = "2021"
 description = "An FPV drone simulator that runs in the terminal"
 license = "MIT AND CC-BY-4.0"
 repository = "https://github.com/krfl/flightty"
+# The music makes the package too big for crates.io. Install from git.
+publish = false
 
 [dependencies]
 ratatui = "0.30"
