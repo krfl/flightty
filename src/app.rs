@@ -6,7 +6,7 @@ use crate::physics::drone::{DroneConfig, DroneState};
 use crate::physics::world::PhysicsWorld;
 use crate::physics::profile::{self, PROFILES};
 use crate::render::framebuffer::Framebuffer;
-use crate::render::terminal::{KittyEncoder, RenderMode};
+use crate::render::terminal::{KittyEncoder, KittySupport, RenderMode};
 use crate::ui::controller_setup::SetupFlash;
 use crate::ui::hud::HudState;
 use crate::ui::menu::MenuState;
@@ -208,10 +208,12 @@ impl App {
         self.reset();
     }
 
-    /// Use kitty graphics if the terminal has them.
-    pub fn set_kitty_support(&mut self, supported: bool) {
-        self.kitty_supported = supported;
-        self.render_mode = if supported { RenderMode::Kitty } else { RenderMode::HalfBlock };
+    /// Use kitty graphics if the terminal has them, through shared memory if
+    /// it reads that.
+    pub fn set_kitty_support(&mut self, support: KittySupport) {
+        self.kitty_supported = support.graphics;
+        self.kitty.use_shared_memory(support.shared_memory);
+        self.render_mode = if support.graphics { RenderMode::Kitty } else { RenderMode::HalfBlock };
     }
 
     /// Switch between kitty graphics and half blocks, if kitty is there.

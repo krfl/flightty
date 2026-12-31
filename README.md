@@ -79,6 +79,8 @@ Half block mode uses `▀` characters with a foreground and a background color, 
 
 Kitty graphics mode sends real pixels to the terminal, double buffered so it doesn't flicker. flightty asks the terminal at startup whether it supports the protocol and uses it if so. [Kitty](https://sw.kovidgoyal.net/kitty/), [WezTerm](https://wezfurlong.org/wezterm/), [Ghostty](https://ghostty.org/) and [Rex](https://www.superlogical.com/rex) all do.
 
+When the terminal runs on the same computer and can read pictures from shared memory, flightty hands each frame over that way instead of compressing it and sending it through the terminal. Kitty, Ghostty and Rex can. In Kitty and Ghostty that saves several milliseconds a frame. Rex is a little slower this way for now.
+
 flightty redraws the whole picture every frame, so use a terminal that draws with the GPU.
 
 Don't use the Terminal app that comes with macOS. It can't keep up with a picture that changes every frame, so both the picture and the controls lag badly. Use one of the terminals above instead. Ghostty, Kitty and WezTerm are free.
