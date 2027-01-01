@@ -67,15 +67,101 @@ impl SharedInput {
 }
 
 /// In terminals that don't report key releases, a key counts as held for a
-/// while after each press. Key repeat usually starts about half a second after
-/// the first press (X11 waits 660 ms by default), so the first press has to
-/// last that long or a held key would let go before its repeats begin.
-/// Repeats then usually come every 30 to 50 ms.
-const FIRST_PRESS_HOLD: Duration = Duration::from_millis(700);
-const REPEAT_HOLD: Duration = Duration::from_millis(120);
+/// while after each press. The first press has to last until key repeat
+/// starts, or a held key would let go before its repeats begin, and each
+/// repeat has to last until the next one comes. Any longer and the key keeps
+/// acting after it's let go.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HoldTimes {
+    first: Duration,
+    repeat: Duration,
+}
+
+/// Used where the key repeat settings can't be read. X11 waits 660 ms before
+/// repeating by default, and repeats usually come every 30 to 50 ms.
+const DEFAULT_HOLD: HoldTimes = HoldTimes {
+    first: Duration::from_millis(700),
+    repeat: Duration::from_millis(120),
+};
+
+/// Extra time on a first press, for key events that arrive a little late.
+const FIRST_HOLD_MARGIN: Duration = Duration::from_millis(60);
+
+/// The longest a first press counts as held, for when key repeat is off,
+/// which sets the delay very long.
+const LONGEST_FIRST_HOLD: Duration = Duration::from_secs(2);
+
+/// How long a lone press moves the stick, in terminals that don't report
+/// key releases. After that the stick stays where it is until key repeat
+/// would have started, and goes back if no repeats came. So a tap nudges the
+/// stick, and a held key pushes it all the way once its repeats start.
+const TAP: Duration = Duration::from_millis(60);
+
+/// How a key reads this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    Up,
+    /// Pressed once, and too soon to tell a tap from a hold.
+    Waiting,
+    Held,
+}
+
+/// How a key read over the frame that just ended.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct KeyFrame {
+    /// How it reads now.
+    state: Key,
+    /// Seconds of the frame it was held for.
+    held: f32,
+}
+
+impl KeyFrame {
+    /// Two keys that do the same thing, taken together.
+    fn or(self, other: Self) -> Self {
+        Self { state: self.state.max(other.state), held: self.held.max(other.held) }
+    }
+}
 
 fn hold_time(repeating: bool) -> Duration {
-    if repeating { REPEAT_HOLD } else { FIRST_PRESS_HOLD }
+    static HOLD: std::sync::OnceLock<HoldTimes> = std::sync::OnceLock::new();
+    let hold = HOLD.get_or_init(|| {
+        hold_times_from(read_key_repeat("InitialKeyRepeat"), read_key_repeat("KeyRepeat"))
+    });
+    if repeating { hold.repeat } else { hold.first }
+}
+
+/// Hold times from the macOS key repeat settings, the delay before repeating
+/// and the time between repeats, both counted in steps of 15 ms.
+fn hold_times_from(initial: Option<f64>, repeat: Option<f64>) -> HoldTimes {
+    let steps = |n: f64| Duration::from_secs_f64(n * 0.015);
+    HoldTimes {
+        first: initial.map_or(DEFAULT_HOLD.first, |n| {
+            (steps(n) + FIRST_HOLD_MARGIN).min(LONGEST_FIRST_HOLD)
+        }),
+        repeat: repeat.map_or(DEFAULT_HOLD.repeat, |n| {
+            (steps(n) * 3).max(Duration::from_millis(60))
+        }),
+    }
+}
+
+/// One of the macOS key repeat settings, if it's set.
+#[cfg(target_os = "macos")]
+fn read_key_repeat(key: &str) -> Option<f64> {
+    let out = std::process::Command::new("defaults")
+        .args(["read", "-g", key])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let n: f64 = String::from_utf8(out.stdout).ok()?.trim().parse().ok()?;
+    (n.is_finite() && n >= 0.0).then_some(n)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read_key_repeat(_: &str) -> Option<f64> {
+    None
 }
 
 /// Main-thread input state.
@@ -114,62 +200,84 @@ impl InputState {
         self.pressed.contains(&key)
     }
 
-    fn is_key_held(&self, key: KeyCode, shared: &SharedInput) -> bool {
-        if let Some(&(last_press, repeating)) = shared.keys_last_press.get(&key) {
-            if shared.has_release_support {
-                true
-            } else {
-                last_press.elapsed() < hold_time(repeating)
-            }
-        } else {
-            false
+    /// How `code` reads at `now`, and how much of the frame before `now` it
+    /// was held for. A lone press only counts the part of its tap that falls
+    /// in the frame, so a tap nudges the stick the same amount however long
+    /// frames take.
+    fn key(code: KeyCode, shared: &SharedInput, now: Instant, frame: f32) -> KeyFrame {
+        let Some(&(last_press, repeating)) = shared.keys_last_press.get(&code) else {
+            return KeyFrame { state: Key::Up, held: 0.0 };
+        };
+        if shared.has_release_support {
+            return KeyFrame { state: Key::Held, held: frame };
         }
+        let elapsed = now.saturating_duration_since(last_press).as_secs_f32();
+        let hold = if repeating { hold_time(true) } else { TAP }.as_secs_f32();
+        // Seconds before now that the hold started and ended. A repeating
+        // key has been held since before this frame.
+        let started = if repeating { frame } else { elapsed.min(frame) };
+        let ended = (elapsed - hold).max(0.0);
+        let state = if elapsed < hold {
+            Key::Held
+        } else if !repeating && elapsed < hold_time(false).as_secs_f32() {
+            Key::Waiting
+        } else {
+            Key::Up
+        };
+        KeyFrame { state, held: (started - ended).max(0.0) }
     }
 
     /// Update stick positions based on held keys.
     pub fn update_sticks(&mut self, dt: f32) {
+        let shared = Arc::clone(&self.shared);
+        let shared = shared.lock().unwrap();
+        self.step_sticks(&shared, Instant::now(), dt);
+    }
+
+    fn step_sticks(&mut self, shared: &SharedInput, now: Instant, dt: f32) {
         let ramp_up = 3.0;
         let ramp_down = 4.0;
         // Throttle per second while W or S is held. Hover is a fifth of a
         // second away from zero and a punch to full takes under a second.
         let throttle_rate = 1.2;
 
-        let (w_held, s_held, a_held, d_held, i_held, k_held, j_held, l_held);
-        {
-            let shared = self.shared.lock().unwrap();
-            w_held = self.is_key_held(KeyCode::Char('w'), &shared)
-                || self.is_key_held(KeyCode::Up, &shared);
-            s_held = self.is_key_held(KeyCode::Char('s'), &shared)
-                || self.is_key_held(KeyCode::Down, &shared);
-            a_held = self.is_key_held(KeyCode::Char('a'), &shared);
-            d_held = self.is_key_held(KeyCode::Char('d'), &shared);
-            i_held = self.is_key_held(KeyCode::Char('i'), &shared);
-            k_held = self.is_key_held(KeyCode::Char('k'), &shared);
-            j_held = self.is_key_held(KeyCode::Char('j'), &shared);
-            l_held = self.is_key_held(KeyCode::Char('l'), &shared);
+        let key = |code| Self::key(code, shared, now, dt);
+        let w = key(KeyCode::Char('w')).or(key(KeyCode::Up));
+        let s = key(KeyCode::Char('s')).or(key(KeyCode::Down));
+
+        self.sticks.throttle =
+            (self.sticks.throttle + throttle_rate * (w.held - s.held)).clamp(0.0, 1.0);
+
+        let (a, d) = (key(KeyCode::Char('a')), key(KeyCode::Char('d')));
+        let (i, k) = (key(KeyCode::Char('i')), key(KeyCode::Char('k')));
+        let (j, l) = (key(KeyCode::Char('j')), key(KeyCode::Char('l')));
+        self.sticks.yaw = Self::key_axis(self.sticks.yaw, a, d, ramp_up, ramp_down, dt);
+        self.sticks.pitch =
+            Self::key_axis(self.sticks.pitch, i, k, ramp_up * 2.0, ramp_down * 2.0, dt);
+        self.sticks.roll = Self::key_axis(self.sticks.roll, j, l, ramp_up, ramp_down, dt);
+    }
+
+    /// Move a stick for its two keys: out for as long as a key was held in
+    /// the frame, then back for the rest of it if both are up. A key that
+    /// might be a tap or a hold leaves the stick where it is.
+    fn key_axis(
+        current: f32,
+        negative: KeyFrame,
+        positive: KeyFrame,
+        up: f32,
+        down: f32,
+        dt: f32,
+    ) -> f32 {
+        let held = negative.held.max(positive.held);
+        let mut value = current;
+        if held > 0.0 {
+            value =
+                Self::update_axis(value, negative.held > 0.0, positive.held > 0.0, up, down, held);
         }
-
-        if w_held {
-            self.sticks.throttle = (self.sticks.throttle + throttle_rate * dt).min(1.0);
+        if dt > held && negative.state == Key::Up && positive.state == Key::Up {
+            value = Self::update_axis(value, false, false, up, down, dt - held);
         }
-        if s_held {
-            self.sticks.throttle = (self.sticks.throttle - throttle_rate * dt).max(0.0);
-        }
-
-        self.sticks.yaw =
-            Self::update_axis(self.sticks.yaw, a_held, d_held, ramp_up, ramp_down, dt);
-
-        self.sticks.pitch = Self::update_axis(
-            self.sticks.pitch,
-            i_held,
-            k_held,
-            ramp_up * 2.0,
-            ramp_down * 2.0,
-            dt,
-        );
-
-        self.sticks.roll =
-            Self::update_axis(self.sticks.roll, j_held, l_held, ramp_up, ramp_down, dt);
+        value
     }
 
     fn update_axis(
@@ -260,6 +368,63 @@ pub fn spawn_input_thread(shared: Arc<Mutex<SharedInput>>) -> std::thread::JoinH
 #[cfg(test)]
 mod tests {
     use super::InputState;
+
+    #[test]
+    fn a_tap_nudges_the_stick_the_same_at_any_frame_rate() {
+        use super::{SharedInput, TAP, hold_time};
+        use crossterm::event::KeyCode;
+        use std::time::{Duration, Instant};
+        // Pitch moves 6 per second, so a tap nudges it this far.
+        let nudge = 6.0 * TAP.as_secs_f32();
+        for dt in [1.0 / 60.0, 0.025, 0.04, 0.07] {
+            for phase in [0.0, 0.3, 0.7] {
+                let mut input = InputState::new();
+                let mut shared = SharedInput::new();
+                let start = Instant::now();
+                let press = start + Duration::from_secs_f32(dt * phase);
+                let waited = start + hold_time(false) - Duration::from_millis(10);
+                let mut n = 1;
+                loop {
+                    let now = start + Duration::from_secs_f32(dt * n as f32);
+                    if now > waited {
+                        break;
+                    }
+                    if now >= press {
+                        shared.keys_last_press.entry(KeyCode::Char('k')).or_insert((press, false));
+                    }
+                    input.step_sticks(&shared, now, dt);
+                    n += 1;
+                }
+                let pitch = input.sticks.pitch;
+                assert!((pitch - nudge).abs() < 1e-3, "{dt} {phase}: {pitch} not {nudge}");
+
+                // With no repeats the stick goes back.
+                for _ in 0..30 {
+                    n += 1;
+                    let now = start + Duration::from_secs_f32(dt * n as f32);
+                    input.step_sticks(&shared, now, dt);
+                }
+                assert_eq!(input.sticks.pitch, 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn hold_times_follow_the_key_repeat_settings() {
+        use super::{DEFAULT_HOLD, HoldTimes, hold_times_from};
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        // The fastest settings in System Settings: 225 ms, then every 30 ms.
+        assert_eq!(
+            hold_times_from(Some(15.0), Some(2.0)),
+            HoldTimes { first: ms(285), repeat: ms(90) }
+        );
+        // Repeats closer than 20 ms still last 60 ms.
+        assert_eq!(hold_times_from(Some(15.0), Some(1.0)).repeat, ms(60));
+        // Key repeat turned off.
+        assert_eq!(hold_times_from(Some(300000.0), None).first, ms(2000));
+        assert_eq!(hold_times_from(None, None), DEFAULT_HOLD);
+    }
 
     /// Seconds a stick takes to come back to the middle from `start`.
     fn time_to_center(start: f32) -> f32 {

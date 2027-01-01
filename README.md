@@ -51,6 +51,8 @@ The menu opens over a camera flying the current course. Pick FLY to take off fro
 
 In the menu, the arrow keys, `W` `A` `S` `D` or vim's `H` `J` `K` `L` move and change values, and `Enter` picks. `N`, `M`, `[`, `]` and `Tab` work there too. A strip along the bottom of the menu always shows the keys for the row you're on.
 
+The sticks need to know when you let go of a key, and some terminals, like the Terminal app on macOS, never say. There flightty has to guess, so a tap gives a small nudge and a held key only pushes the stick all the way once key repeat starts.
+
 ### Radio
 
 Plug your radio in over USB and pick USB joystick mode when it asks (on EdgeTX that's "USB Joystick (HID)"). Gamepads like a PS5 or Xbox controller work too, though their left stick springs back to the middle, which is half throttle. flightty expects Mode 2: throttle and yaw on the left stick, pitch and roll on the right.
