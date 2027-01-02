@@ -33,6 +33,12 @@ On a Mac, don't play in the Terminal app that comes with macOS. See [Terminals](
 
 The menu opens over a camera flying the current course. Pick FLY to take off from the start pad. Esc brings you back to the menu.
 
+The drones fly in rate mode, also called acro, like most real FPV quads. The sticks set how fast the drone turns, not how far it tilts, so nothing levels it out for you. Let go of the sticks and it holds whatever angle it's at and keeps flying that way.
+
+A hard hit crashes the drone. A card shows how fast you hit, your top speed and the most g you pulled, and `R` puts you back on the pad.
+
+For a first flight, try the tinywhoop in the playground close to the start, then follow the amber diamond round the race line.
+
 ### Keyboard
 
 | Key | In flight |
@@ -48,6 +54,8 @@ The menu opens over a camera flying the current course. Pick FLY to take off fro
 | `[` / `]` | Previous / next track (a few seconds into a track, `[` starts it over) |
 | `Tab` | Switch render mode |
 | `Esc` | Back to the menu |
+
+The throttle stays where you leave it. `W` and `S` move it up and down and it doesn't spring back. The 5 inch and 3 inch hover at about a fifth throttle and the tinywhoop at about a third. On the keyboard there's nothing to arm, so just add throttle to take off.
 
 In the menu, the arrow keys, `W` `A` `S` `D` or vim's `H` `J` `K` `L` move and change values, and `Enter` picks. `N`, `V`, `M`, `[`, `]` and `Tab` work there too. A strip along the bottom of the menu always shows the keys for the row you're on.
 
@@ -91,7 +99,7 @@ Don't use the Terminal app that comes with macOS. It can't keep up with a pictur
 
 ## Settings
 
-Settings live in `~/.config/flightty`, or in `flightty` under `$XDG_CONFIG_HOME` if you have that set. `drone.conf` holds the drone you picked, `music.conf` whether the music is off, and each radio gets a file named after it with its stick mapping. Deleting a file puts that setting back to its default.
+Settings live in `~/.config/flightty`, or in `flightty` under `$XDG_CONFIG_HOME` if you have that set. `drone.conf` holds the drone you picked, `music.conf` whether the music is off and `video.conf` whether the video is analog or digital. Each radio gets a file named after it with its stick mapping. Deleting a file puts that setting back to its default.
 
 ## Development
 
