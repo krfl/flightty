@@ -6,7 +6,7 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
 use crate::app::{App, AppState, MenuOption};
-use crate::input::controls::StickState;
+use crate::input::arming::RadioSticks;
 use crate::input::gamepad::GamepadInput;
 use crate::render::camera;
 use crate::render::framebuffer::Color;
@@ -71,13 +71,8 @@ pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
         match app.gamepad {
             Some(ref mut gp) => {
                 if gp.poll() {
-                    // A radio plugged in, pulled out or swapped. Like a
-                    // failsafe, drop to zero throttle and centered sticks, so
-                    // neither the radio's last throttle nor keys held before
-                    // it came keep flying the drone. A radio has to see low
-                    // throttle again before it flies.
-                    app.flight_controls_armed = false;
-                    app.input.sticks = StickState::default();
+                    // A radio plugged in, pulled out or swapped.
+                    app.arming.radio_changed(&mut app.input.sticks);
                     // What setup found so far belongs to the old radio.
                     if app.state == AppState::ControllerSetup {
                         app.setup = Wizard::new(gp.connected);
@@ -88,8 +83,7 @@ pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
                 app.gamepad = GamepadInput::new();
                 app.gamepad_retry_at = now + GAMEPAD_RETRY_INTERVAL;
                 if app.gamepad.as_ref().is_some_and(|gp| gp.connected) {
-                    app.flight_controls_armed = false;
-                    app.input.sticks = StickState::default();
+                    app.arming.radio_changed(&mut app.input.sticks);
                 }
             }
             None => {}
@@ -551,25 +545,13 @@ fn handle_flying_input(app: &mut App, frame_time: f32) {
         }
     }
 
-    // Update sticks: gamepad priority
-    // Only accept gamepad input once throttle has been at zero after entering flight.
-    // This prevents the drone launching immediately if throttle was held during menu.
-    let use_gamepad = app.gamepad.as_ref().is_some_and(|gp| gp.connected);
-    if use_gamepad {
-        let gp = app.gamepad.as_ref().unwrap();
-        if !app.flight_controls_armed {
-            // Wait for a real throttle reading near zero before arming
-            if gp.throttle_live() && gp.sticks.throttle < 0.05 {
-                app.flight_controls_armed = true;
-            }
-        }
-        if app.flight_controls_armed {
-            app.input.sticks.throttle = gp.sticks.throttle;
-            app.input.sticks.yaw = gp.sticks.yaw;
-            app.input.sticks.pitch = gp.sticks.pitch;
-            app.input.sticks.roll = gp.sticks.roll;
-        }
-    } else {
+    // A connected radio has the sticks once it has armed. Otherwise the
+    // keyboard does.
+    let radio = app.gamepad.as_ref().filter(|gp| gp.connected).map(|gp| RadioSticks {
+        sticks: gp.sticks,
+        throttle_live: gp.throttle_live(),
+    });
+    if !app.arming.fly(radio, &mut app.input.sticks) {
         app.input.update_sticks(frame_time);
     }
 }
@@ -585,7 +567,7 @@ fn run_flying_frame(app: &mut App, accumulator: &mut f32, frame_time: f32) {
     }
     let gamepad = app.gamepad.as_ref().filter(|gp| gp.connected);
     let radio = gamepad.map(|gp| RadioArm {
-        armed: app.flight_controls_armed,
+        armed: app.arming.armed(),
         throttle: gp.sticks.throttle,
         live: gp.throttle_live(),
     });

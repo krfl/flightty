@@ -1,4 +1,5 @@
 use crate::audio::music::SoundManager;
+use crate::input::arming::Arming;
 use crate::input::controls::InputState;
 use crate::input::gamepad::GamepadInput;
 use crate::input::setup::Wizard;
@@ -90,7 +91,8 @@ pub struct App {
     pub kitty_supported: bool,
     pub sound: Option<SoundManager>,
     pub muted: bool,
-    pub flight_controls_armed: bool,
+    /// Whether the radio may fly the drone.
+    pub arming: Arming,
     /// HUD level and the telemetry it keeps.
     pub hud: HudState,
 }
@@ -132,7 +134,7 @@ impl App {
             kitty_supported: false,
             sound: SoundManager::new(),
             muted: crate::audio::music::load_muted(),
-            flight_controls_armed: false,
+            arming: Arming::default(),
             hud: HudState::new(),
         }
     }
@@ -146,7 +148,7 @@ impl App {
         );
         self.drone = self.physics.state();
         self.input.sticks = crate::input::controls::StickState::default();
-        self.flight_controls_armed = false;
+        self.arming.flight_starts();
         self.hud.reset();
     }
 
