@@ -406,19 +406,29 @@ fn timer(c: &mut Canvas, v: &HudView, f: &Frame) -> i32 {
 }
 
 /// A small plus with an open middle, with a dark edge so it shows on sky.
+/// It's drawn in half units, in pixels, so it stays small. Where a unit is
+/// a single pixel it can't be halved, so it gets shorter arms instead.
 fn crosshair(c: &mut Canvas, cx: i32, cy: i32) {
-    let (arm, gap) = (3, 2);
+    let (p, arm, gap) = if c.u >= 2 { (c.u / 2, 3, 2) } else { (1, 2, 1) };
+    // The middle of the unit at (cx, cy), in pixels.
+    let (x0, y0) = (cx * c.u + (c.u - p) / 2, cy * c.u + (c.u - p) / 2);
     let bars = [
-        (cx - gap - arm, cy, arm, 1),
-        (cx + gap + 1, cy, arm, 1),
-        (cx, cy - gap - arm, 1, arm),
-        (cx, cy + gap + 1, 1, arm),
+        (x0 - (gap + arm) * p, y0, arm * p, p),
+        (x0 + (gap + 1) * p, y0, arm * p, p),
+        (x0, y0 - (gap + arm) * p, p, arm * p),
+        (x0, y0 + (gap + 1) * p, p, arm * p),
     ];
+    let (fw, fh) = (c.fb.width as i32, c.fb.height as i32);
     for (x, y, w, h) in bars {
-        c.shade(x - 1, y - 1, w + 2, h + 2, 0.55);
+        for py in (y - p).max(0)..(y + h + p).min(fh) {
+            for px in (x - p).max(0)..(x + w + p).min(fw) {
+                let color = &mut c.fb.color[(py * fw + px) as usize];
+                *color = color.scale(0.55);
+            }
+        }
     }
     for (x, y, w, h) in bars {
-        c.fill(x, y, w, h, SELECTED);
+        crate::render::font::fill_rect(c.fb, x, y, w, h, SELECTED);
     }
 }
 

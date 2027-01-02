@@ -98,9 +98,25 @@ const PALETTES: [[Color; 3]; 5] = [
     [Color::new(180, 50, 220), Color::new(30, 220, 220), Color::new(255, 100, 30)],
 ];
 
-/// A course from a random map number.
-pub fn random_course() -> Scene {
-    course(rand::rng().random_range(0..=MAX_SEED))
+/// A course from a random map number, `scale` times its normal size.
+pub fn random_course(scale: f32) -> Scene {
+    course_at(rand::rng().random_range(0..=MAX_SEED), scale)
+}
+
+/// The course for a map number, `scale` times its normal size: every
+/// object, the distances between them and the race line.
+pub fn course_at(seed: u32, scale: f32) -> Scene {
+    let mut scene = course(seed);
+    if scale == 1.0 {
+        return scene;
+    }
+    let mut meshes = std::mem::take(&mut scene.meshes);
+    for mesh in &mut meshes {
+        mesh.scale(scale);
+    }
+    let line = scene.race_line.iter().map(|p| Point3::from(p.coords * scale)).collect();
+    let spawn = Point3::from(scene.spawn_position.coords * scale);
+    Scene::finalize(meshes, spawn, scene.spawn_orientation, line, scene.gates, seed)
 }
 
 /// The course for a map number. The same number always gives the same course.
@@ -1524,6 +1540,23 @@ mod tests {
         assert_eq!(fingerprint(1), (3939, "GGPPFBAOLTRWFBBPTFPBGW".into(), (1276, 182), (1352, 572)));
         assert_eq!(fingerprint(4242), (3139, "GTWGPBABOFPFLROAPRLBFG".into(), (1453, -60), (1495, 338)));
         assert_eq!(fingerprint(999_999), (3621, "GGLATFBPRWOBPFRFWPOLAPB".into(), (1207, 101), (970, 417)));
+    }
+
+    #[test]
+    fn a_scaled_course_is_the_same_course_bigger() {
+        let (normal, big) = (course(77), course_at(77, 1.5));
+        assert_eq!(normal.meshes.len(), big.meshes.len());
+        assert_eq!(normal.gates, big.gates);
+        let close = |a: Point3<f32>, b: Point3<f32>| (a.coords * 1.5 - b.coords).norm() < 1e-3;
+        assert!(close(normal.spawn_position, big.spawn_position));
+        assert!(normal.race_line.iter().zip(&big.race_line).all(|(&a, &b)| close(a, b)));
+        for (a, b) in normal.meshes.iter().zip(&big.meshes) {
+            assert!(close(a.world_bounds_center(), b.world_bounds_center()));
+            assert!((a.bounds_radius() * 1.5 - b.bounds_radius()).abs() < 1e-3);
+        }
+        for (a, b) in normal.colliders.iter().zip(&big.colliders) {
+            assert!(a.points.iter().zip(&b.points).all(|(&p, &q)| close(p, q)));
+        }
     }
 
     /// Pairs of triangles from different meshes that lie in the same plane,

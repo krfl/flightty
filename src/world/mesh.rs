@@ -99,6 +99,16 @@ impl Mesh {
         self
     }
 
+    /// Make the mesh `k` times bigger about the world origin, where it is as
+    /// well as in size.
+    pub fn scale(&mut self, k: f32) {
+        for v in &mut self.vertices {
+            v.position.coords *= k;
+        }
+        self.transform.translation.vector *= k;
+        self.bounds = (Point3::from(self.bounds.0.coords * k), self.bounds.1 * k);
+    }
+
     /// Get bounding sphere center in world space.
     pub fn world_bounds_center(&self) -> Point3<f32> {
         self.transform * self.bounds.0

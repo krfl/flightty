@@ -10,6 +10,7 @@ use crate::render::terminal::{KittyEncoder, KittySupport, RenderMode};
 use crate::ui::controller_setup::SetupFlash;
 use crate::ui::hud::HudState;
 use crate::ui::menu::MenuState;
+use crate::world::procedural;
 use crate::world::scene::Scene;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -97,9 +98,10 @@ pub struct App {
 impl App {
     /// Starts in half block mode; call `set_kitty_support` once the terminal
     /// has been asked.
-    pub fn new(scene: Scene) -> Self {
+    pub fn new() -> Self {
         let profile_index = profile::load_choice();
         let config = PROFILES[profile_index].config;
+        let scene = procedural::random_course(PROFILES[profile_index].world_scale);
         let physics = PhysicsWorld::new(&scene.colliders, scene.spawn_position, scene.spawn_orientation, &config);
         let drone = physics.state();
         let gamepad = GamepadInput::new();
@@ -158,9 +160,19 @@ impl App {
     }
 
     fn select_drone(&mut self, index: usize) {
+        let old_scale = self.world_scale();
         self.profile_index = index;
         self.config = PROFILES[index].config;
         profile::save_choice(index);
+        // Build the same map again at the new drone's scale.
+        if self.world_scale() != old_scale {
+            self.load_map(procedural::course_at(self.scene.seed, self.world_scale()));
+        }
+    }
+
+    /// How many times its normal size the world is around this drone.
+    fn world_scale(&self) -> f32 {
+        PROFILES[self.profile_index].world_scale
     }
 
     pub fn drone_label(&self) -> &'static str {
@@ -174,7 +186,7 @@ impl App {
     /// Swap in a new random course and put the drone on its start.
     pub fn new_map(&mut self) {
         self.remember_map();
-        self.load_map(crate::world::procedural::random_course());
+        self.load_map(procedural::random_course(self.world_scale()));
     }
 
     /// Load the course with a given number. Returns false if it was already
@@ -184,14 +196,14 @@ impl App {
             return false;
         }
         self.remember_map();
-        self.load_map(crate::world::procedural::course(seed));
+        self.load_map(procedural::course_at(seed, self.world_scale()));
         true
     }
 
     /// Go back to the map before this one. Returns false if there is none.
     pub fn previous_map(&mut self) -> bool {
         let Some(seed) = self.map_history.pop() else { return false };
-        self.load_map(crate::world::procedural::course(seed));
+        self.load_map(procedural::course_at(seed, self.world_scale()));
         true
     }
 

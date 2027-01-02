@@ -25,8 +25,7 @@ fn main() -> io::Result<()> {
     // taken over, so anything they print to stderr (ALSA does on a machine
     // with no sound card) lands in the normal terminal instead of on top of
     // the game.
-    let scene = world::procedural::random_course();
-    let mut app = app::App::new(scene);
+    let mut app = app::App::new();
 
     // From here on the terminal is put back however the game ends: by
     // returning, by an error, by a panic or by a signal.

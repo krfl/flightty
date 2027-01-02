@@ -63,7 +63,7 @@ With a radio, each flight starts disarmed. Pull the throttle all the way down to
 
 ## What's in it
 
-**Drones.** The 5 inch is modeled on an ItsFPV ERA 5 on 6S (720 g), the 3 inch on a RATE S30 Pro on 4S (244 g) and the tinywhoop on a BetaFPV Air65 II on 1S (26 g). Each has its own weight, inertia, motors, props, drag, camera tilt and field of view, and its Betaflight rates, PIDs, TPA and dynamic idle are copied from a real config. Your choice is remembered.
+**Drones.** The 5 inch is modeled on an ItsFPV ERA 5 on 6S (720 g), the 3 inch on a RATE S30 Pro on 4S (244 g) and the tinywhoop on a BetaFPV Air65 II on 1S (26 g). Each has its own weight, inertia, motors, props, drag, camera tilt and field of view, and its Betaflight rates, PIDs, TPA and dynamic idle are copied from a real config. With the tinywhoop the whole course is built half again as big, and a little bigger with the 3 inch, so each drone feels its size. Your choice is remembered.
 
 **Physics.** The drone is a rigid body moved by [rapier](https://rapier.rs/). Four motors spool up and down with their own lag, and a rate controller with feedforward, airmode, TPA and I term relax turns your sticks into motor commands at 1 kHz. Thrust falls off as air comes through the props faster, and spinning props drag when air crosses them sideways. Light hits bounce and tumble the drone and hard ones crash it.
 
