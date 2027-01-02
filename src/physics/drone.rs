@@ -107,6 +107,11 @@ pub struct DroneConfig {
     pub max_rpm: f32,
     /// Prop pitch, m. Sets how fast thrust falls off with airspeed.
     pub prop_pitch: f32,
+    /// How much faster the props spin at full throttle in fast flight than
+    /// on the bench. Air coming through the disc unloads a prop and the
+    /// motor speeds up toward its no-load speed, so thrust runs out at a
+    /// higher airspeed than the bench rpm and the pitch suggest.
+    pub flight_rpm_gain: f32,
     /// Prop torque divided by prop thrust, m. Sets yaw authority.
     pub torque_ratio: f32,
     /// Rotating inertia of one prop and motor bell, kg m^2. Speeding a motor
@@ -397,7 +402,8 @@ impl DroneModel {
         let k_t = config.thrust_coeff();
         // Thrust falls off linearly with the air coming through the disc and
         // reaches zero at the prop's effective pitch speed.
-        let k_inflow = k_t * std::f32::consts::TAU / (ZERO_THRUST_PITCH_RATIO * config.prop_pitch);
+        let k_inflow = k_t * std::f32::consts::TAU
+            / (ZERO_THRUST_PITCH_RATIO * config.prop_pitch * config.flight_rpm_gain);
         let offset = config.arm_length / std::f32::consts::SQRT_2;
 
         let mut force = Vector3::zeros();

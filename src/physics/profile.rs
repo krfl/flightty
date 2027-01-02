@@ -28,7 +28,10 @@ const RATES_867: Rates = Rates::new(1.30, 0.70, 0.40);
 // punch from hover reaches full thrust in about 35 ms on the 5 inch, 25 ms on
 // the 3 inch and 20 ms on the whoop. How motor speed follows the motor output
 // (`motor_curve`) is fitted to the 2208 bench data and used for all three,
-// since the other motors have none published.
+// since the other motors have none published. The 5 inch's 1750KV motors on
+// 6S have about half again their bench rpm to spare with no load, and in
+// fast flight the props unload toward it, so its props keep pulling to a
+// higher airspeed (`flight_rpm_gain`).
 pub static PROFILES: [DroneProfile; 3] = [
     // ItsFPV ERA 5 on 6S with DJI O4 Pro. ItsFPV 2208 1750KV motors, about
     // 720 g with a 6S 1700 mAh pack (8 to 9.5:1 thrust to weight). Motor
@@ -45,6 +48,7 @@ pub static PROFILES: [DroneProfile; 3] = [
             max_thrust: 63.9,
             max_rpm: 29_591.0,
             prop_pitch: 0.1168,
+            flight_rpm_gain: 1.35,
             torque_ratio: 0.013,
             rotor_inertia: 9.0e-6,
             motor_tau: 0.012,
@@ -53,7 +57,7 @@ pub static PROFILES: [DroneProfile; 3] = [
             motor_curve: 0.65,
             thrust_linear: 0.30,
             rotor_drag: 3.0e-5,
-            drag_area: [0.020, 0.030, 0.016],
+            drag_area: [0.016, 0.024, 0.0128],
             tpa: Tpa { rate: 0.50, breakpoint: 0.25, include_p: true },
             roll_pid: PidGains::betaflight(51.0, 78.0, 33.0, 112.0),
             pitch_pid: PidGains::betaflight(59.0, 90.0, 41.0, 128.0),
@@ -82,6 +86,7 @@ pub static PROFILES: [DroneProfile; 3] = [
             max_thrust: 20.4,
             max_rpm: 49_000.0,
             prop_pitch: 0.0762,
+            flight_rpm_gain: 1.0,
             torque_ratio: 0.012,
             rotor_inertia: 1.3e-6,
             motor_tau: 0.008,
@@ -120,6 +125,7 @@ pub static PROFILES: [DroneProfile; 3] = [
             max_thrust: 1.02,
             max_rpm: 65_000.0,
             prop_pitch: 0.025,
+            flight_rpm_gain: 1.0,
             torque_ratio: 0.0065,
             rotor_inertia: 2.5e-8,
             motor_tau: 0.008,

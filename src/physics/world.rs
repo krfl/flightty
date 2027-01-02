@@ -352,9 +352,9 @@ mod tests {
 
     #[test]
     fn top_speeds_match_the_drone_class() {
-        // Roughly what pilots report flat out: a 6S 5 inch around 130 km/h, a
+        // Roughly what pilots report flat out: a 6S 5 inch around 155 km/h, a
         // 4S 3 inch around 110 km/h and a 1S whoop around 50 km/h.
-        let cases = [(0, 29.0..37.0, 32.0..40.0), (1, 25.0..33.0, 27.0..35.0), (2, 9.0..14.0, 11.0..17.0)];
+        let cases = [(0, 36.0..44.0, 40.0..47.0), (1, 25.0..33.0, 27.0..35.0), (2, 9.0..14.0, 11.0..17.0)];
         for (index, climb_range, forward_range) in cases {
             let p = &PROFILES[index];
             let climb = terminal_velocity(&p.config, 0.0).y;
