@@ -4,9 +4,9 @@ An FPV drone simulator that runs in your terminal.
 
 You fly a 5 inch, a 3 inch or a tinywhoop through a course of gates, pipes, buildings and freestyle spots, with the keyboard or with your own radio over USB. The drones are rigid bodies with four motors, flown by a Betaflight style flight controller using the rates and PIDs from real builds. Everything is drawn in the terminal, either with half block characters or with real pixels in terminals that support the Kitty graphics protocol.
 
-![Flying a course with the HUD on](screenshots/flight.png)
+![Flying the 5 inch toward office blocks, with a ladder gate off to the left](screenshots/flight.png)
 
-![The menu over the course flyby](screenshots/menu.png)
+![The menu with the 5 inch on its pad](screenshots/menu.png)
 
 ## Getting started
 
