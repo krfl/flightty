@@ -119,6 +119,13 @@ pub fn block(center: Point3<f32>, size: Vector3<f32>, rotation_y_deg: f32, color
     make_box(0.0, 0.0, 0.0, size.x, size.y, size.z, color).with_transform(transform)
 }
 
+/// A box of any size centered on `center` and turned any way, for the
+/// pieces of a pipe.
+pub fn oriented_block(center: Point3<f32>, size: Vector3<f32>, rotation: UnitQuaternion<f32>, color: Color) -> Mesh {
+    let transform = Isometry3::from_parts(Translation3::from(center.coords), rotation);
+    make_box(0.0, 0.0, 0.0, size.x, size.y, size.z, color).with_transform(transform)
+}
+
 /// An eight sided cone standing on `base`, for tree crowns.
 pub fn cone(base: Point3<f32>, radius: f32, height: f32, color: Color) -> Mesh {
     let segments = 8;
