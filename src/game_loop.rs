@@ -15,6 +15,7 @@ use crate::render::terminal::{self, FpvView, RenderMode};
 use crate::input::setup::{Step, Wizard};
 use crate::ui::controller_setup;
 use crate::ui::hud::{self, HudView, RadioArm};
+use crate::ui::video;
 use crate::ui::menu::{self, Page};
 
 /// The flight controller's rate loop needs to run this fast to stay stable.
@@ -100,12 +101,11 @@ pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
                 sound.play();
             }
         }
-        // A track that starts on its own gets its name shown briefly, unless
-        // the HUD has been turned off.
+        // A track that starts on its own gets its name shown briefly.
         if let Some(n) = app.sound.as_mut().and_then(|s| s.take_started()) {
             match app.state {
                 AppState::Menu => app.menu.notify(format!("TRACK {n}")),
-                AppState::Flying if app.hud.visible => app.hud.notify(format!("TRACK {n}")),
+                AppState::Flying => app.hud.notify(format!("TRACK {n}")),
                 _ => {}
             }
         }
@@ -144,6 +144,7 @@ pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
                 render_menu_backdrop(app, frame_time);
                 let controller = app.gamepad.as_ref().filter(|gp| gp.connected).map(|gp| gp.name.as_str());
                 app.menu.tick(frame_time, controller.is_some());
+                app.menu.tick_hangar(frame_time, app.profile_index);
                 let view = menu::MenuView {
                     state: &app.menu,
                     drone_label: app.drone_label(),
@@ -151,6 +152,7 @@ pub fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> 
                     map: app.scene.seed,
                     has_previous_map: !app.map_history.is_empty(),
                     muted: app.muted,
+                    video: app.video,
                     render_mode: app.render_mode,
                     kitty_supported: app.kitty_supported,
                     controller,
@@ -243,6 +245,7 @@ fn handle_menu_input(app: &mut App) {
     let music_key = app.input.was_pressed(KeyCode::Char('m'));
     let track_key = track_key(app);
     let screen_key = app.input.was_pressed(KeyCode::Tab);
+    let video_key = app.input.was_pressed(KeyCode::Char('v'));
     let digits: String = app
         .input
         .pressed
@@ -254,6 +257,8 @@ fn handle_menu_input(app: &mut App) {
         .collect();
     if !app.input.pressed.is_empty() {
         app.menu.keyboard_last = true;
+        // Any key cuts the power-on short, and still does its job.
+        app.menu.skip_boot();
     }
 
     // The radio steps through the menu with the right stick: pitch forward
@@ -264,6 +269,7 @@ fn handle_menu_input(app: &mut App) {
         let stick_h = stick_step(gp.sticks.roll, left_right);
         if stick_v != 0 || stick_h != 0 || gp.button_pressed {
             app.menu.keyboard_last = false;
+            app.menu.skip_boot();
         }
         if stick_v != 0 {
             vertical = stick_v;
@@ -289,6 +295,7 @@ fn handle_menu_input(app: &mut App) {
     if next_drone {
         app.next_drone();
         show_change(app, MenuOption::Drone, 1, format!("DRONE {}", app.drone_label()));
+        app.menu.burst(menu::Burst::Drone);
     }
     if music_key {
         let notice = toggle_music(app);
@@ -305,6 +312,10 @@ fn handle_menu_input(app: &mut App) {
     }
     if screen_key {
         switch_screen(app, 1);
+    }
+    if video_key {
+        let notice = toggle_video(app);
+        show_change(app, MenuOption::Video, 1, notice);
     }
 
     if back {
@@ -363,6 +374,10 @@ fn handle_menu_input(app: &mut App) {
             app.menu.changed(option, if change == 0 { 1 } else { change });
         }
         MenuOption::Screen if change != 0 || enter => switch_screen(app, if change == 0 { 1 } else { change }),
+        MenuOption::Video if change != 0 || enter => {
+            toggle_video(app);
+            app.menu.changed(option, if change == 0 { 1 } else { change });
+        }
         MenuOption::Back if enter || change < 0 => app.menu.open(Page::Main),
         _ => {}
     }
@@ -471,6 +486,14 @@ fn switch_screen(app: &mut App, dir: i32) {
     show_change(app, MenuOption::Screen, dir, notice.into());
 }
 
+/// Switch between analog and digital video and remember it. Returns what
+/// to tell the pilot.
+fn toggle_video(app: &mut App) -> String {
+    app.video = app.video.toggle();
+    app.video.save();
+    format!("{} VIDEO", app.video.name())
+}
+
 /// The course seen from a camera flying round the race line, for behind the
 /// menu.
 fn render_menu_backdrop(app: &mut App, frame_time: f32) {
@@ -507,6 +530,7 @@ fn handle_flying_input(app: &mut App, frame_time: f32) {
     if app.input.was_pressed(KeyCode::Esc) || app.input.was_pressed(KeyCode::Char('q')) {
         app.state = AppState::Menu;
         app.menu.open(Page::Main);
+        app.menu.arrive();
         app.hud.clear_notices();
         app.needs_clear = true;
         return;
@@ -529,9 +553,10 @@ fn handle_flying_input(app: &mut App, frame_time: f32) {
         app.toggle_render_mode();
     }
 
-    // HUD off and on
+    // Analog or digital video
     if app.input.was_pressed(KeyCode::Char('v')) {
-        app.hud.toggle();
+        let notice = toggle_video(app);
+        app.hud.notify(notice);
     }
 
     // Music on and off, and the track before or after
@@ -587,6 +612,15 @@ fn run_flying_frame(app: &mut App, accumulator: &mut f32, frame_time: f32) {
         &mut app.raster_verts,
         &mut app.draw_order,
     );
+    // Static is part of the picture, so it goes under the HUD. The pilot
+    // stands at the start pad.
+    app.video_clock += frame_time;
+    if app.video.is_analog() {
+        let (u, _, _) = crate::ui::kit::units(&app.framebuffer, app.render_mode);
+        let range = (app.drone.position - app.scene.spawn_position).norm();
+        let scale = app.world_scale();
+        video::analog_flight(&mut app.framebuffer, u, range, scale, app.video_clock);
+    }
 
     let view = HudView {
         hud: &app.hud,

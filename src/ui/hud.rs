@@ -1,6 +1,6 @@
 //! The flight HUD, drawn over the FPV view in the menu's look: the same
-//! colors, soft shading behind the text, radio chip and key strip, one size
-//! smaller so the course keeps the screen.
+//! colors, fonts, soft shading behind the text, radio chip and key strip, all
+//! at the same size, so nothing changes style when a flight starts.
 //!
 //! In the air the flight data sits bottom left, the sticks bottom middle
 //! like a radio's gimbals and the time and drone top left. The middle has a
@@ -9,7 +9,8 @@
 //! matter, so a card in the middle says what is going on and the strip says
 //! which keys get you going again.
 //!
-//! `V` turns the HUD off and on. Off leaves only what you have to act on.
+//! `V` switches between analog and digital video. That changes the picture
+//! under the HUD, not the HUD.
 
 use nalgebra::{Matrix4, Point3, Vector3, Vector4};
 
@@ -21,7 +22,7 @@ use crate::render::terminal::RenderMode;
 use crate::ui::kit::*;
 use crate::world::procedural::Feature;
 
-/// How long a notice such as "HUD OFF" or "TRACK 3" shows, s.
+/// How long a notice such as "DIGITAL VIDEO" or "TRACK 3" shows, s.
 const NOTICE_TIME: f32 = 1.8;
 /// How long ARMED stays up after the radio arms, s.
 const ARMED_TIME: f32 = 1.2;
@@ -41,11 +42,10 @@ const LINE_RANGE: f32 = 20.0;
 /// Rows of tiny text, top to top.
 const LINE: i32 = TINY_HEIGHT + 2;
 
-/// What the HUD keeps between frames: whether it shows, and telemetry the
-/// physics doesn't hand out ready made.
+/// What the HUD keeps between frames: notices, and telemetry the physics
+/// doesn't hand out ready made.
 pub struct HudState {
-    pub visible: bool,
-    /// A short message top middle, such as "HUD OFF" or "TRACK 3", and how
+    /// A short message top middle, such as "DIGITAL VIDEO" or "TRACK 3", and how
     /// long it has been up, s.
     notice: String,
     since_notice: f32,
@@ -76,7 +76,6 @@ pub struct HudState {
 impl HudState {
     pub fn new() -> Self {
         Self {
-            visible: true,
             notice: String::new(),
             since_notice: NOTICE_TIME,
             since_drone: DRONE_FLASH,
@@ -96,11 +95,9 @@ impl HudState {
         }
     }
 
-    /// Start over for a new flight. Whether it shows stays, and so do the
-    /// flashes in progress.
+    /// Start over for a new flight. The flashes in progress stay.
     pub fn reset(&mut self) {
         *self = Self {
-            visible: self.visible,
             notice: std::mem::take(&mut self.notice),
             since_notice: self.since_notice,
             since_drone: self.since_drone,
@@ -114,11 +111,6 @@ impl HudState {
     pub fn clear_notices(&mut self) {
         self.since_notice = NOTICE_TIME;
         self.since_drone = DRONE_FLASH;
-    }
-
-    pub fn toggle(&mut self) {
-        self.visible = !self.visible;
-        self.notify(if self.visible { "HUD ON" } else { "HUD OFF" });
     }
 
     /// Put up a short notice top middle. A new one replaces the last.
@@ -303,16 +295,6 @@ impl HudView<'_> {
     }
 }
 
-/// Room round the edges, in units.
-struct Frame {
-    w: i32,
-    h: i32,
-    mx: i32,
-    top: i32,
-    bottom: i32,
-    strip_y: i32,
-}
-
 pub fn render(fb: &mut Framebuffer, v: &HudView) {
     let (u, w, h) = units(fb, v.render_mode);
     let phase = v.phase();
@@ -320,19 +302,10 @@ pub fn render(fb: &mut Framebuffer, v: &HudView) {
         // The view stops with the drone, so it steps back like the menu's.
         shade(fb, u, |_, _| 0.55);
     }
-    let roomy = h >= 80;
-    let edge = if roomy { 3 } else { 2 };
-    let f = Frame {
-        w,
-        h,
-        mx: if w >= 150 { 4 } else { 3 },
-        top: edge,
-        bottom: h - edge,
-        strip_y: h - edge - TINY_HEIGHT,
-    };
+    let f = Frame::new(w, h);
     let mut c = Canvas { fb, u };
 
-    let instruments = phase == Phase::Flying && v.hud.visible;
+    let instruments = phase == Phase::Flying;
     let mut chip_left = w / 3;
     let mut timer_end = 0;
     if instruments {
@@ -351,7 +324,7 @@ pub fn render(fb: &mut Framebuffer, v: &HudView) {
     // nothing new, so it only shows on the cards.
     let cards = match phase {
         Phase::Flying => false,
-        Phase::Pad => v.hud.visible,
+        Phase::Pad => true,
         Phase::Disarmed | Phase::Crashed => true,
     };
     // The notice, top middle, fading out. On a narrow screen it starts after
@@ -367,22 +340,16 @@ pub fn render(fb: &mut Framebuffer, v: &HudView) {
     }
 
     let fresh = v.radio_changed < RADIO_FLASH_TIME;
-    let right = w - f.mx;
-    if v.controller.is_some() && (instruments || cards) || fresh {
-        radio_status(&mut c, Size::Tiny, v.controller, v.radio_changed, right, f.top, chip_left);
-    } else if cards {
-        let text = "○ KEYBOARD";
-        chip(&mut c, Size::Tiny, text, DIM, DIM, right - Size::Tiny.width(text), f.top);
+    if v.controller.is_some() && instruments || cards || fresh {
+        input_chip(&mut c, &f, v.controller, v.radio_changed, chip_left);
     }
 
     if cards {
         card(&mut c, v, &f, phase);
     }
 
-    if let Some((text, x, tw)) = notice {
-        let k = v.hud.since_notice / NOTICE_TIME;
-        soften(&mut c, x, f.top, tw, TINY_HEIGHT, 0.5);
-        c.tiny(text, x, f.top, ACCENT.lerp(LABEL, k * k));
+    if let Some((text, x, _)) = notice {
+        draw_notice(&mut c, &f, text, x, v.hud.since_notice / NOTICE_TIME);
     }
 }
 
@@ -631,7 +598,7 @@ fn card(c: &mut Canvas, v: &HudView, f: &Frame, phase: Phase) {
             } else {
                 vec![key("WASD", "THR YAW", false, 1), key("IJKL", "PIT ROL", false, 1)]
             };
-            keys.extend([key("N", "DRONE", false, 2), key("V", "HUD", true, 3), key("ESC", "MENU", true, 0)]);
+            keys.extend([key("N", "DRONE", false, 2), key("V", "VIDEO", true, 3), key("ESC", "MENU", true, 0)]);
             (title, color, keys)
         }
     };
@@ -645,7 +612,7 @@ fn card(c: &mut Canvas, v: &HudView, f: &Frame, phase: Phase) {
     };
     let strip_width = |keys: &[StripKey]| {
         let (l, r) = (side(keys, false), side(keys, true));
-        let gap = if l.is_empty() || r.is_empty() { 0 } else { 12 };
+        let gap = if l.is_empty() || r.is_empty() { 0 } else { STRIP_GAP };
         hints_width_in(size, &l) + gap + hints_width_in(size, &r)
     };
     // Keys that don't fit the strip move up into the card, most important
@@ -665,17 +632,8 @@ fn card(c: &mut Canvas, v: &HudView, f: &Frame, phase: Phase) {
         }
     }
     let (left, right) = (side(&keys, false), side(&keys, true));
+    key_strip(c, f, &left, &right);
     let y = f.strip_y;
-    let left_w = hints_width_in(size, &left);
-    let right_w = hints_width_in(size, &right);
-    if !left.is_empty() {
-        soften(c, f.mx, y, left_w, TINY_HEIGHT, 0.4);
-        draw_hints_in(c, size, &left, f.mx, y);
-    }
-    if !right.is_empty() {
-        soften(c, f.w - f.mx - right_w, y, right_w, TINY_HEIGHT, 0.4);
-        draw_hints_in(c, size, &right, f.w - f.mx - right_w, y);
-    }
 
     // The card goes between the chip and the strip, a little above the
     // middle of that. When it is too tall, parts go in `drop_order`.
@@ -779,18 +737,6 @@ fn throttle_meter(c: &mut Canvas, throttle: f32, x: i32, y: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn v_turns_it_off_and_on_and_reset_keeps_that() {
-        let mut hud = HudState::new();
-        assert!(hud.visible);
-        hud.toggle();
-        assert!(!hud.visible);
-        hud.reset();
-        assert!(!hud.visible);
-        hud.toggle();
-        assert!(hud.visible);
-    }
 
     #[test]
     fn path_marker_stops_at_the_next_gate() {

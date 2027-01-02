@@ -1,6 +1,6 @@
-//! Pieces the menu and the radio setup screen share, so they look like one
-//! thing: colors, the menu fonts drawn in menu units, the shading over the
-//! flyby, the radio status and the key strip.
+//! Pieces the menu, the flight HUD and the radio setup screen share, so they
+//! look like one thing: colors, the fonts drawn in units, the shading behind
+//! text, the radio status and the key strip.
 
 use crate::render::font::{self, SMALL_ADVANCE, SMALL_HEIGHT, TINY_ADVANCE, TINY_HEIGHT};
 use crate::render::framebuffer::{Color, Framebuffer};
@@ -20,11 +20,11 @@ pub const ALERT: Color = Color::new(255, 120, 100);
 /// Lines round stick boxes and bar tracks, and the cross inside them.
 pub const FRAME: Color = Color::new(78, 84, 116);
 pub const CROSS: Color = Color::new(46, 50, 74);
+/// A screen with no picture on it.
+pub const INK: Color = Color::new(6, 7, 12);
 
-/// How much of the flyby's brightness is kept behind the text, and on the
-/// open right side.
+/// How much of the flyby's brightness is kept behind the text.
 pub const SHADE_TEXT: f32 = 0.34;
-pub const SHADE_OPEN: f32 = 0.86;
 /// How much darker the bottom strip and the title line get on top of that.
 pub const SHADE_STRIP: f32 = 0.5;
 pub const SHADE_BAND: f32 = 0.35;
@@ -188,6 +188,62 @@ impl Canvas<'_> {
     }
 }
 
+/// A cheap scramble of `x`, for video noise.
+pub fn hash(mut x: u32) -> u32 {
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7feb_352d);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846c_a68b);
+    x ^ (x >> 16)
+}
+
+/// Analog video static over the whole picture: snow, and bands of lines
+/// knocked sideways. `strength` runs from 0, a clean picture, to 1, and
+/// `seed` picks the pattern, so change it to make the snow move.
+pub fn static_noise(fb: &mut Framebuffer, u: i32, strength: f32, seed: u32) {
+    let w = fb.width as usize;
+    let strength = strength.clamp(0.0, 1.0);
+    if w == 0 || strength <= 0.0 {
+        return;
+    }
+    let u = u.max(1) as usize;
+    let grain = (u / 2).max(1);
+    let band = 5 * u;
+    let snow = (strength * 130.0) as u32;
+    let mix = 0.35 + 0.6 * strength;
+    let torn = (strength * 120.0) as u32;
+    let max_shift = (strength * w as f32 * 0.07) as u32;
+    // Snow comes in cells `grain` pixels square. Most cells have none, so
+    // each row of cells is worked out once and only its snowy cells are
+    // painted.
+    let mut flakes: Vec<(usize, Color)> = Vec::new();
+    let mut flakes_row = usize::MAX;
+    for (py, line) in fb.color.chunks_mut(w).enumerate() {
+        let hb = hash(seed ^ ((py / band) as u32).wrapping_mul(0x9e37_79b9));
+        if max_shift > 0 && (hb & 0xff) < torn {
+            let shift = ((hb >> 8) % (2 * max_shift + 1)) as usize;
+            line.rotate_left((shift + w - max_shift as usize % w) % w);
+        }
+        if py / grain != flakes_row {
+            flakes_row = py / grain;
+            let row = hash(seed.wrapping_mul(31) ^ (flakes_row as u32).wrapping_mul(0x85eb_ca6b));
+            flakes.clear();
+            for gx in 0..w.div_ceil(grain) {
+                let hp = hash(row.wrapping_add(gx as u32));
+                if (hp & 0xff) < snow {
+                    let v = ((hp >> 8) & 0xff) as u8;
+                    flakes.push((gx * grain, Color::new(v, v, v)));
+                }
+            }
+        }
+        for &(x, flake) in &flakes {
+            for c in &mut line[x..(x + grain).min(w)] {
+                *c = c.lerp(flake, mix);
+            }
+        }
+    }
+}
+
 pub const TITLE_ADVANCE: i32 = 10;
 pub const TITLE_HEIGHT: i32 = 8;
 pub const ARROW_W: i32 = 3;
@@ -293,6 +349,64 @@ pub fn soften(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, strength: f32) {
             *p = p.scale(1.0 - strength * t);
         }
     }
+}
+
+/// Where the HUD keeps its edges, in units. The menu uses the same, so the
+/// chip and the strip don't move when a flight starts.
+pub struct Frame {
+    pub w: i32,
+    pub h: i32,
+    /// Room left and right.
+    pub mx: i32,
+    pub top: i32,
+    pub bottom: i32,
+    /// Top of the key strip.
+    pub strip_y: i32,
+}
+
+impl Frame {
+    pub fn new(w: i32, h: i32) -> Self {
+        let edge = if h >= 80 { 3 } else { 2 };
+        Self { w, h, mx: if w >= 150 { 4 } else { 3 }, top: edge, bottom: h - edge, strip_y: h - edge - TINY_HEIGHT }
+    }
+}
+
+/// What is flown with, top right: the radio, or the keyboard when there is
+/// none. Kept right of `left_limit`.
+pub fn input_chip(c: &mut Canvas, f: &Frame, controller: Option<&str>, since_change: f32, left_limit: i32) {
+    let right = f.w - f.mx;
+    if controller.is_some() || since_change < RADIO_FLASH_TIME {
+        radio_status(c, Size::Tiny, controller, since_change, right, f.top, left_limit);
+    } else {
+        let text = "○ KEYBOARD";
+        let x = right - Size::Tiny.width(text);
+        if x >= left_limit {
+            chip(c, Size::Tiny, text, DIM, DIM, x, f.top);
+        }
+    }
+}
+
+/// Space kept between the two sides of the key strip.
+pub const STRIP_GAP: i32 = 12;
+
+/// The key strip along the bottom: what gets you going on the left, the way
+/// out or around on the right.
+pub fn key_strip(c: &mut Canvas, f: &Frame, left: &[Hint], right: &[Hint]) {
+    let size = Size::Tiny;
+    let y = f.strip_y;
+    for (hints, x) in [(left, f.mx), (right, f.w - f.mx - hints_width_in(size, right))] {
+        if !hints.is_empty() {
+            soften(c, x, y, hints_width_in(size, hints), TINY_HEIGHT, 0.4);
+            draw_hints_in(c, size, hints, x, y);
+        }
+    }
+}
+
+/// A short notice on the top line from `x`. `k` is how much of its time it
+/// has had, 0 to 1, and it fades as that runs out.
+pub fn draw_notice(c: &mut Canvas, f: &Frame, text: &str, x: i32, k: f32) {
+    soften(c, x, f.top, Size::Tiny.width(text), TINY_HEIGHT, 0.5);
+    c.tiny(text, x, f.top, ACCENT.lerp(LABEL, k * k));
 }
 
 /// A key, or a radio control, and what it does.

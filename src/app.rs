@@ -31,6 +31,7 @@ pub enum MenuOption {
     Radio,
     Music,
     Screen,
+    Video,
     Back,
 }
 
@@ -48,6 +49,7 @@ pub const SETTINGS_OPTIONS: &[MenuOption] = &[
     MenuOption::Radio,
     MenuOption::Music,
     MenuOption::Screen,
+    MenuOption::Video,
     MenuOption::Back,
 ];
 
@@ -91,6 +93,10 @@ pub struct App {
     pub kitty_supported: bool,
     pub sound: Option<SoundManager>,
     pub muted: bool,
+    /// Analog video puts static on the picture, digital keeps it clean.
+    pub video: crate::ui::video::Video,
+    /// Seconds of flight, for the moving static.
+    pub video_clock: f32,
     /// Whether the radio may fly the drone.
     pub arming: Arming,
     /// HUD level and the telemetry it keeps.
@@ -134,6 +140,8 @@ impl App {
             kitty_supported: false,
             sound: SoundManager::new(),
             muted: crate::audio::music::load_muted(),
+            video: crate::ui::video::Video::load(),
+            video_clock: 0.0,
             arming: Arming::default(),
             hud: HudState::new(),
         }
@@ -173,7 +181,7 @@ impl App {
     }
 
     /// How many times its normal size the world is around this drone.
-    fn world_scale(&self) -> f32 {
+    pub fn world_scale(&self) -> f32 {
         PROFILES[self.profile_index].world_scale
     }
 

@@ -43,13 +43,13 @@ The menu opens over a camera flying the current course. Pick FLY to take off fro
 | `J` / `L` | Roll left / right |
 | `R` | Reset to the start pad |
 | `N` | Next drone |
-| `V` | Hide or show the HUD |
+| `V` | Analog or digital video |
 | `M` | Music off and on |
 | `[` / `]` | Previous / next track (a few seconds into a track, `[` starts it over) |
 | `Tab` | Switch render mode |
 | `Esc` | Back to the menu |
 
-In the menu, the arrow keys, `W` `A` `S` `D` or vim's `H` `J` `K` `L` move and change values, and `Enter` picks. `N`, `M`, `[`, `]` and `Tab` work there too. A strip along the bottom of the menu always shows the keys for the row you're on.
+In the menu, the arrow keys, `W` `A` `S` `D` or vim's `H` `J` `K` `L` move and change values, and `Enter` picks. `N`, `V`, `M`, `[`, `]` and `Tab` work there too. A strip along the bottom of the menu always shows the keys for the row you're on.
 
 The sticks need to know when you let go of a key, and some terminals, like the Terminal app on macOS, never say. There flightty has to guess, so a tap gives a small nudge and a held key only pushes the stick all the way once key repeat starts.
 
@@ -70,6 +70,8 @@ With a radio, each flight starts disarmed. Pull the throttle all the way down to
 **Courses.** Every course is built from a map seed, and the same seed always builds the same course, so you can share one by its number. A race line about three quarters of a kilometre long loops round the course. It runs through big pipes and under road bridges, and it goes in one window of a building and out the other. Along the way there are large frames, plain and raised gates, ladders, a window in a wall, arches and a tunnel, all facing the way you fly. Freestyle spots sit beside it. The three biggest are a parking garage with a ramp up to each deck, a building site and an old warehouse. The building site has a concrete frame with a lift shaft to dive, scaffolding and a tower crane, and the warehouse has gaps in the roof, racks to fly between and a hollow chimney. Around them are office blocks with windows on every floor, pipe yards, a gutted building, shipping containers, twin towers, a scaffold to dive, a table to fly under, kickers, poles and trees. Close to the start there's a fenced playground for the tinywhoop: swings, a slide, a climbing frame, monkey bars, a playhouse to fly in the door and out the window, a crawl tube, a row of tyres and a loop of small gates round the middle. In the menu you can roll a new seed, go back to the last one or type one in.
 
 **HUD.** The time since takeoff, throttle, speed, altitude, g load and both sticks sit at the edges so the middle stays clear for gates. An amber diamond marks the race line ahead and settles into the next gate's opening, and an arrow at the edge points back to the line when it's out of view.
+
+**Video.** Analog video has a little snow all the time, and the picture breaks up more the further you fly from the start pad. Digital, the default, gives a clean picture. Pick one in Settings or switch with `V` at any time.
 
 **Music.** Six tracks made for the game with Suno, playing in order from a random one.
 
