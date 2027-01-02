@@ -75,6 +75,19 @@ const PAD: Color = Color::new(105, 105, 100);
 const PAD_HEIGHT: f32 = 0.05;
 const RUBBER: Color = Color::new(140, 70, 55);
 const SAND: Color = Color::new(205, 185, 130);
+const CRANE: Color = Color::new(235, 185, 30);
+const BRICK: Color = Color::new(150, 75, 55);
+const REBAR: Color = Color::new(120, 70, 40);
+const TIMBER: Color = Color::new(170, 130, 80);
+const GLASS: Color = Color::new(60, 80, 110);
+const CARS: [Color; 6] = [
+    Color::new(180, 40, 40),
+    Color::new(40, 70, 150),
+    Color::new(200, 200, 205),
+    Color::new(35, 35, 40),
+    Color::new(120, 125, 130),
+    Color::new(60, 110, 80),
+];
 /// Closest two trees in the ring can stand, m: the width of the widest crown.
 const TREE_SPACING: f32 = 3.6;
 const BARK: Color = Color::new(90, 60, 35);
@@ -297,6 +310,8 @@ enum Spot {
     Office,
     Garage,
     PipeYard,
+    Site,
+    Warehouse,
 }
 
 impl Spot {
@@ -313,7 +328,9 @@ impl Spot {
             Spot::Ramps => 10.0,
             Spot::Grove => 9.0,
             Spot::Office => 10.5,
-            Spot::Garage => 15.5,
+            Spot::Garage => 29.5,
+            Spot::Site => 28.5,
+            Spot::Warehouse => 24.5,
             Spot::PipeYard => 14.0,
         }
     }
@@ -378,18 +395,47 @@ impl Builder {
         }
     }
 
-    /// A square bar of thickness `t` from `a` to `b`. If a corner at the
-    /// bottom end would dip under the ground, the bar is lifted clear.
+    /// A square bar of thickness `t` from `a` to `b`.
     fn strut(&mut self, f: &Frame, a: [f32; 3], b: [f32; 3], t: f32, color: Color) {
+        self.plank(f, a, b, t, t, color);
+    }
+
+    /// A board `thick` deep and `width` across whose middle runs from `a`
+    /// to `b`, with its width level. If a corner at the bottom end would
+    /// dip under the ground, the board is lifted clear.
+    #[allow(clippy::too_many_arguments)]
+    fn plank(&mut self, f: &Frame, a: [f32; 3], b: [f32; 3], width: f32, thick: f32, color: Color) {
         let (a, b) = (Vector3::from(a), Vector3::from(b));
-        let along = b - a;
-        let turn = UnitQuaternion::rotation_between(&Vector3::y(), &along).unwrap_or_else(UnitQuaternion::identity);
+        let d = b - a;
+        let yaw = (-d.z).atan2(d.x);
+        let pitch = d.y.atan2(d.x.hypot(d.z));
+        let turn = UnitQuaternion::from_axis_angle(&Vector3::y_axis(), yaw)
+            * UnitQuaternion::from_axis_angle(&Vector3::z_axis(), pitch);
         let r = turn.to_rotation_matrix();
-        let half = [t / 2.0, along.norm() / 2.0, t / 2.0];
+        let half = [d.norm() / 2.0, thick / 2.0, width / 2.0];
         let reach: f32 = (0..3).map(|i| r[(1, i)].abs() * half[i]).sum();
         let mut mid = (a + b) / 2.0;
         mid.y = mid.y.max(reach + 0.002);
-        self.turned(f, [mid.x, mid.y, mid.z], [t, along.norm(), t], turn, color);
+        self.turned(f, [mid.x, mid.y, mid.z], [d.norm(), thick, width], turn, color);
+    }
+
+    /// A round hollow chimney standing at (x, z), open at the top. The wall
+    /// facing `door` (degrees round from local +x towards +z) starts
+    /// `door_h` up, leaving a way out at the bottom.
+    #[allow(clippy::too_many_arguments)]
+    fn chimney(&mut self, f: &Frame, [x, z]: [f32; 2], radius: f32, wall: f32, height: f32, door: f32, door_h: f32, color: Color) {
+        let sides = 16;
+        let step = std::f32::consts::TAU / sides as f32;
+        let width = 2.0 * (radius + wall) * (step / 2.0).tan();
+        let mid = radius + wall / 2.0;
+        for i in 0..sides {
+            let angle = i as f32 * step;
+            let off = (angle - door.to_radians()).rem_euclid(std::f32::consts::TAU);
+            let bottom = if off < step * 0.6 || off > std::f32::consts::TAU - step * 0.6 { door_h } else { 0.0 };
+            let at = [x + angle.cos() * mid, (bottom + height) / 2.0, z + angle.sin() * mid];
+            let turn = UnitQuaternion::from_axis_angle(&Vector3::y_axis(), std::f32::consts::FRAC_PI_2 - angle);
+            self.turned(f, at, [width, height - bottom, wall], turn, color);
+        }
     }
 
     /// A round post standing at (x, y, z).
@@ -752,7 +798,7 @@ impl Builder {
         let park = Frame::new(p.x, p.y, self.rng.random_range(0.0..360.0));
         let half = WHOOP_PARK_HALF;
         self.floor(&park, half, half, RUBBER);
-        self.fence(&park, half - 0.5, 0.9);
+        self.fence(&park, half - 0.5, half - 0.5, 0.9);
 
         // The play things stand in a ring of twelve spots round the middle,
         // every kind once and one of them twice, with a loop of gates
@@ -793,25 +839,34 @@ impl Builder {
         }
     }
 
-    /// A low fence of posts and two rails round a square of half size `h`.
-    fn fence(&mut self, f: &Frame, h: f32, height: f32) {
+    /// A fence of posts and two rails round a rectangle of half sizes
+    /// `hx` by `hz`.
+    fn fence(&mut self, f: &Frame, hx: f32, hz: f32, height: f32) {
         let (post, rail) = (0.08, 0.04);
-        let count = (2.0 * h / 2.5).round() as i32;
-        let step = 2.0 * h / count as f32;
-        for i in 0..count {
-            let u = -h + i as f32 * step;
-            for (x, z) in [(u, -h), (h, u), (-u, h), (-h, -u)] {
-                self.solid(f, [x - post / 2.0, 0.0, z - post / 2.0], [x + post / 2.0, height, z + post / 2.0], STEEL);
+        let mut posts = Vec::new();
+        for (h, along_x) in [(hx, true), (hz, false)] {
+            let count = (2.0 * h / 2.5).round() as i32;
+            let step = 2.0 * h / count as f32;
+            for i in 0..count {
+                let u = -h + i as f32 * step;
+                if along_x {
+                    posts.extend([(u, -hz), (-u, hz)]);
+                } else {
+                    posts.extend([(hx, u), (-hx, -u)]);
+                }
             }
+        }
+        for (x, z) in posts {
+            self.solid(f, [x - post / 2.0, 0.0, z - post / 2.0], [x + post / 2.0, height, z + post / 2.0], STEEL);
         }
         // The rails run through the posts. The ones across stop short of
         // the ones along, so no two meet face to face.
         for y in [height * 0.45, height - 0.1] {
-            for z in [-h, h] {
-                self.solid(f, [-h, y - rail / 2.0, z - rail / 2.0], [h, y + rail / 2.0, z + rail / 2.0], STEEL);
+            for z in [-hz, hz] {
+                self.solid(f, [-hx, y - rail / 2.0, z - rail / 2.0], [hx, y + rail / 2.0, z + rail / 2.0], STEEL);
             }
-            for x in [-h, h] {
-                let inside = h - rail / 2.0 - 0.001;
+            for x in [-hx, hx] {
+                let inside = hz - rail / 2.0 - 0.001;
                 self.solid(f, [x - rail / 2.0, y - rail / 2.0, -inside], [x + rail / 2.0, y + rail / 2.0, inside], STEEL);
             }
         }
@@ -1154,7 +1209,10 @@ impl Builder {
     }
 
     fn freestyle_spots(&mut self, line: &RaceLine) {
-        let mut kinds = vec![
+        // The big ones first, while there's room for them.
+        let mut kinds = vec![Spot::Garage, Spot::Site, Spot::Warehouse];
+        self.rng.shuffle(&mut kinds);
+        let mut rest = vec![
             Spot::Bando,
             Spot::Containers,
             Spot::Towers,
@@ -1165,8 +1223,9 @@ impl Builder {
             Spot::Ramps,
             Spot::Grove,
         ];
-        kinds.extend([Spot::Office, Spot::Garage, Spot::PipeYard]);
-        self.rng.shuffle(&mut kinds);
+        rest.extend([Spot::Office, Spot::Office, Spot::PipeYard]);
+        self.rng.shuffle(&mut rest);
+        kinds.extend(rest);
         let extra = [
             Spot::Bando,
             Spot::Containers,
@@ -1176,7 +1235,6 @@ impl Builder {
             Spot::Towers,
             Spot::Office,
             Spot::Office,
-            Spot::Garage,
             Spot::PipeYard,
             Spot::Scaffold,
             Spot::Table,
@@ -1200,6 +1258,8 @@ impl Builder {
             Spot::Containers => self.containers(f),
             Spot::Office => self.office(f),
             Spot::Garage => self.garage(f),
+            Spot::Site => self.site(f),
+            Spot::Warehouse => self.warehouse(f),
             Spot::PipeYard => {
                 // A few big pipes side by side on the ground.
                 let count = self.rng.random_range(2..=3);
@@ -1390,28 +1450,345 @@ impl Builder {
         self.solid(f, [-2.0, top, -1.5], [2.0, top + 1.5, 1.5], color);
     }
 
-    /// A parking deck: open floors on a grid of columns, with a low wall
-    /// along the long sides.
+    /// A parking garage: open decks on a grid of columns, a ramp up to
+    /// each deck through a hole in it, low walls along the long sides, cars
+    /// and a stair tower at one corner.
     fn garage(&mut self, f: &Frame) {
-        let (hx, hz, slab, clear) = (12.0, 8.0, 0.35, 3.2);
-        let levels = self.rng.random_range(2..=3);
-        let columns = |b: &mut Self, y0: f32, y1: f32| {
-            for x in [-11.6, -4.0, 4.0, 11.6] {
-                for z in [-7.6, 0.0, 7.6] {
-                    b.solid(f, [x - 0.3, y0, z - 0.3], [x + 0.3, y1, z + 0.3], CONCRETE);
+        let (hx, hz, slab, pitch) = (22.0, 13.0, 0.3, 3.2);
+        let decks = self.rng.random_range(4..=5);
+        self.pad(f, hx + 1.0, hz + 1.0);
+        let xs = [-21.6, -14.4, -7.2, 0.0, 7.2, 14.4, 21.6];
+        let zs = [-12.6, -4.2, 4.2, 12.6];
+        // The ramps run along x between the outer two rows of columns, on
+        // alternate sides going up.
+        let (ramp_x, lane) = (8.0, (7.8, 11.8));
+        let lane_of = |k: usize| if k % 2 == 1 { (-lane.1, -lane.0) } else { lane };
+        let cars = |b: &mut Self, y: f32, skip: Option<(f32, f32)>| {
+            for x in [-18.0, -11.0, 11.0, 18.0] {
+                for z in [-9.8, -2.3, 2.3, 9.8] {
+                    if !b.rng.random_bool(0.35) {
+                        continue;
+                    }
+                    if skip.is_some_and(|(z0, z1)| z > z0 && z < z1 && x > -ramp_x - 3.0 && x < ramp_x + 3.0) {
+                        continue;
+                    }
+                    let color = CARS[b.rng.random_range(0..CARS.len())];
+                    b.solid(f, [x - 0.9, y, z - 2.15], [x + 0.9, y + 0.75, z + 2.15], color);
+                    b.solid(f, [x - 0.8, y + 0.75, z - 1.0], [x + 0.8, y + 1.35, z + 1.1], GLASS);
                 }
             }
         };
-        let mut floor = 0.0;
-        for _ in 0..levels {
-            let y = floor + clear + slab;
-            columns(self, floor, y - slab);
-            self.solid(f, [-hx, y - slab, -hz], [hx, y, hz], DARK_CONCRETE);
-            for z in [-hz, hz - 0.2] {
-                self.solid(f, [-hx, y, z], [hx, y + 1.0, z + 0.2], CONCRETE);
+        cars(self, 0.0, None);
+        for k in 1..=decks {
+            let (below, top) = ((k - 1) as f32 * pitch, k as f32 * pitch);
+            for &x in &xs {
+                for &z in &zs {
+                    self.solid(f, [x - 0.3, below, z - 0.3], [x + 0.3, top - slab, z + 0.3], CONCRETE);
+                }
             }
-            floor = y;
+            // The deck, with a hole over the ramp coming up to it.
+            let (z0, z1) = lane_of(k);
+            self.solid(f, [-hx, top - slab, -hz], [-ramp_x, top, hz], DARK_CONCRETE);
+            self.solid(f, [ramp_x, top - slab, -hz], [hx, top, hz], DARK_CONCRETE);
+            self.solid(f, [-ramp_x, top - slab, -hz], [ramp_x, top, z0], DARK_CONCRETE);
+            self.solid(f, [-ramp_x, top - slab, z1], [ramp_x, top, hz], DARK_CONCRETE);
+            let zc = (z0 + z1) / 2.0;
+            self.plank(f, [-ramp_x, below - 0.125, zc], [ramp_x, top - 0.125, zc], z1 - z0, 0.25, CONCRETE);
+            for z in [-hz, hz - 0.2] {
+                self.solid(f, [-hx, top, z], [hx, top + 1.0, z + 0.2], CONCRETE);
+            }
+            if k < decks {
+                cars(self, top, Some(lane_of(k + 1)));
+            }
         }
+        let roof = decks as f32 * pitch;
+        // Lamp posts on the roof.
+        for x in [-14.4, 0.0, 14.4] {
+            for z in [-4.2, 4.2] {
+                self.post(f, [x, roof, z], 0.1, 4.0, STEEL);
+                self.solid(f, [x - 0.5, roof + 4.0, z - 0.2], [x + 0.5, roof + 4.2, z + 0.2], STEEL);
+            }
+        }
+        let color = self.palette[self.rng.random_range(0..3)];
+        self.solid(f, [hx, 0.0, -hz], [hx + 4.0, roof + 3.0, -hz + 4.0], DARK_CONCRETE);
+        self.solid(f, [hx + 0.1, roof + 3.0, -hz + 0.1], [hx + 3.9, roof + 3.6, -hz + 3.9], color);
+    }
+
+    /// A building site: a concrete frame going up with an open lift shaft
+    /// and scaffolding, a tower crane over it all, site cabins, a digger and
+    /// building materials, behind a fence.
+    fn site(&mut self, f: &Frame) {
+        let (hx, hz) = (22.0, 17.0);
+        self.floor(f, hx, hz, Color::new(120, 105, 85));
+        self.fence(f, hx - 0.5, hz - 0.5, 2.0);
+
+        // The frame, its top storey only half built.
+        let b = Frame::new(f.point(-9.0, 0.0, -3.0).x, f.point(-9.0, 0.0, -3.0).z, f.yaw_deg);
+        let (bx, bz, storey, slab) = (10.0, 7.0, 3.2, 0.25);
+        let floors = self.rng.random_range(5..=7);
+        let (sx0, sx1, sz) = (0.5, 4.5, 2.0);
+        for k in 1..=floors + 1 {
+            let (below, top) = ((k - 1) as f32 * storey, k as f32 * storey);
+            let last = k == floors + 1;
+            for x in [-bx, -bx / 2.0, 0.0, bx / 2.0, bx] {
+                if last && x > 0.0 {
+                    continue;
+                }
+                for z in [-bz, 0.0, bz] {
+                    let height = if last { 1.6 } else { top - slab - below };
+                    self.solid(&b, [x - 0.25, below, z - 0.25], [x + 0.25, below + height, z + 0.25], CONCRETE);
+                    if last {
+                        for (rx, rz) in [(-0.15, -0.15), (0.15, -0.15), (-0.15, 0.15), (0.15, 0.15)] {
+                            let (x, z) = (x + rx, z + rz);
+                            self.solid(&b, [x - 0.02, below + 1.5, z - 0.02], [x + 0.02, below + 2.6, z + 0.02], REBAR);
+                        }
+                    }
+                }
+            }
+            if last {
+                break;
+            }
+            // Floors with a hole for the shaft.
+            let (ex, ez) = (bx + 0.5, bz + 0.5);
+            self.solid(&b, [-ex, top - slab, -ez], [sx0, top, ez], DARK_CONCRETE);
+            self.solid(&b, [sx1, top - slab, -ez], [ex, top, ez], DARK_CONCRETE);
+            self.solid(&b, [sx0, top - slab, -ez], [sx1, top, -sz], DARK_CONCRETE);
+            self.solid(&b, [sx0, top - slab, sz], [sx1, top, ez], DARK_CONCRETE);
+        }
+        // The lift shaft: open at the top, with a doorway on every floor to
+        // dive in from above and out the side.
+        let shaft_top = floors as f32 * storey + 1.5;
+        let (t, doors) = (0.25, (0..floors).map(|k| [-0.75, 0.75, k as f32 * storey, k as f32 * storey + 2.4]).collect::<Vec<_>>());
+        self.wall(&b, true, (-sz, -sz + t), (sx0, sx1), (0.0, shaft_top), &[], CONCRETE);
+        self.wall(&b, true, (sz - t, sz), (sx0, sx1), (0.0, shaft_top), &[], CONCRETE);
+        self.wall(&b, false, (sx0, sx0 + t), (-sz + t, sz - t), (0.0, shaft_top), &doors, CONCRETE);
+        self.wall(&b, false, (sx1 - t, sx1), (-sz + t, sz - t), (0.0, shaft_top), &[], CONCRETE);
+
+        // Scaffolding along the front, boarded on every other lift, so
+        // there are long runs to fly between the boards.
+        let (z0, z1) = (bz + 1.5, bz + 2.5);
+        let lifts = (floors as f32 * storey / 2.0) as usize;
+        let scaffold_top = lifts as f32 * 2.0 + 1.0;
+        for k in 0..=8 {
+            let x = -bx + k as f32 * 2.5;
+            for z in [z0, z1] {
+                self.solid(&b, [x - 0.03, 0.0, z - 0.03], [x + 0.03, scaffold_top, z + 0.03], STEEL);
+            }
+        }
+        for lift in 1..=lifts {
+            let y = lift as f32 * 2.0;
+            for z in [z0, z1] {
+                self.solid(&b, [-bx - 0.3, y - 0.03, z - 0.025], [bx + 0.3, y + 0.03, z + 0.025], STEEL);
+            }
+            if lift % 2 == 0 {
+                for k in 0..=8 {
+                    let x = -bx + k as f32 * 2.5;
+                    self.solid(&b, [x + 0.03, y + 0.03, z0 - 0.1], [x + 0.09, y + 0.09, z1 + 0.1], STEEL);
+                }
+                self.solid(&b, [-bx, y + 0.09, z0 + 0.06], [bx, y + 0.14, z1 - 0.06], TIMBER);
+            }
+        }
+
+        // The crane, its jib out over the open side of the yard.
+        let at = f.point(12.0, 0.0, -12.0);
+        let c = Frame::new(at.x, at.z, f.yaw_deg - 90.0);
+        let mast = self.rng.random_range(34.0..40.0f32).max(shaft_top + 12.0);
+        self.crane(&c, mast);
+
+        // Cabins, two side by side and one on top.
+        for (x, y) in [(-17.0, 0.0), (-10.5, 0.0), (-13.75, 2.6)] {
+            self.solid(f, [x - 3.05, y, 11.0], [x + 3.05, y + 2.6, 13.45], MAST_WHITE);
+            for u in [-1.5, 1.5] {
+                self.solid(f, [x + u - 0.6, y + 1.0, 10.97], [x + u + 0.6, y + 1.9, 11.03], GLASS);
+            }
+        }
+
+        // A digger with its bucket on the ground.
+        let d = f.point(1.0, 0.0, 11.0);
+        let d = Frame::new(d.x, d.z, f.yaw_deg + self.rng.random_range(-40.0..40.0));
+        for z in [-1.1, 1.1] {
+            self.solid(&d, [-1.75, 0.0, z - 0.3], [1.75, 0.8, z + 0.3], DARK_CONCRETE);
+        }
+        self.solid(&d, [-1.4, 0.8, -1.3], [1.4, 2.0, 1.3], CRANE);
+        self.solid(&d, [0.2, 2.0, -1.2], [1.2, 3.6, -0.2], GLASS);
+        self.plank(&d, [1.0, 1.6, 0.4], [4.0, 4.6, 0.4], 0.5, 0.45, CRANE);
+        self.plank(&d, [4.0, 4.6, 0.4], [5.6, 0.9, 0.4], 0.4, 0.35, CRANE);
+        self.solid(&d, [5.2, 0.0, -0.2], [6.2, 1.0, 1.0], STEEL);
+
+        // Materials: stacks of pallets, steel beams on bearers, a sand pile.
+        for (x, z) in [(17.0, 2.0), (18.5, 5.0), (15.5, 6.5)] {
+            let height = self.rng.random_range(1..=6) as f32 * 0.15;
+            self.solid(f, [x - 0.6, 0.0, z - 0.5], [x + 0.6, height, z + 0.5], TIMBER);
+        }
+        for x in [8.0, 12.0] {
+            self.solid(f, [x - 0.1, 0.0, 12.0], [x + 0.1, 0.15, 15.0], TIMBER);
+        }
+        for k in 0..3 {
+            let z = 12.4 + k as f32 * 1.0;
+            self.solid(f, [6.0, 0.15, z - 0.2], [14.0, 0.55, z + 0.2], REBAR);
+        }
+        let pile = f.point(4.0, 0.0, 15.0);
+        self.meshes.push(primitives::cone(pile, 2.2, 1.6, SAND));
+    }
+
+    /// A tower crane on a lattice mast `mast` high, its jib along local +x.
+    fn crane(&mut self, c: &Frame, mast: f32) {
+        let (m, post, bar) = (1.0, 0.2, 0.1);
+        self.solid(c, [-3.0, 0.0, -3.0], [3.0, 1.0, 3.0], DARK_CONCRETE);
+        for (x, z) in [(-m, -m), (m, -m), (-m, m), (m, m)] {
+            self.solid(c, [x - post / 2.0, 1.0, z - post / 2.0], [x + post / 2.0, mast, z + post / 2.0], CRANE);
+        }
+        let panels = ((mast - 1.0) / 3.0).floor() as i32;
+        let panel = (mast - 1.0) / panels as f32;
+        // Braces reach into what they join rather than just touching it,
+        // so a long thin joint can't come apart in rounding.
+        let inner = m - post / 4.0;
+        for k in 1..=panels {
+            let (y0, y1) = (1.0 + (k - 1) as f32 * panel, 1.0 + k as f32 * panel);
+            let y = y1 - 0.1;
+            for s in [-m, m] {
+                self.solid(c, [-inner, y - 0.06, s - 0.06], [inner, y + 0.06, s + 0.06], CRANE);
+                self.solid(c, [s - 0.06, y - 0.06, -inner], [s + 0.06, y + 0.06, inner], CRANE);
+            }
+            // One diagonal in each face, turning the other way each panel.
+            let flip = if k % 2 == 0 { 1.0 } else { -1.0 };
+            for s in [-m, m] {
+                self.strut(c, [-m * flip, y0 + 0.1, s], [m * flip, y - 0.06, s], bar, CRANE);
+                self.strut(c, [s, y0 + 0.1, -m * flip], [s, y - 0.06, m * flip], bar, CRANE);
+            }
+        }
+        // The turntable, cab and the A frame over them.
+        let deck = mast + 0.8;
+        self.solid(c, [-1.4, mast, -1.4], [1.4, deck, 1.4], STEEL);
+        self.solid(c, [0.3, deck, 1.4], [1.8, deck + 2.0, 2.8], GLASS);
+        let apex = [0.0, deck + 6.0, 0.0];
+        for (x, z) in [(-1.2, -1.2), (1.2, -1.2), (-1.2, 1.2), (1.2, 1.2)] {
+            self.strut(c, [x, deck - 0.05, z], apex, 0.18, CRANE);
+        }
+
+        // The jib: two bottom chords and a top one, braced every 2.5 m.
+        let jib = self.rng.random_range(24.0..28.0f32);
+        let (jy, w, high) = (mast + 0.2, 0.7, 1.6);
+        for z in [-w, w] {
+            self.solid(c, [0.0, jy, z - 0.1], [jib, jy + 0.2, z + 0.1], CRANE);
+        }
+        self.solid(c, [0.0, jy + high, -0.1], [jib - 1.0, jy + high + 0.2, 0.1], CRANE);
+        let bays = (jib / 2.5) as i32;
+        for k in 0..bays {
+            let x = 1.5 + k as f32 * 2.5;
+            if x + 1.25 > jib - 1.0 {
+                break;
+            }
+            self.solid(c, [x - 0.05, jy + 0.03, -w + 0.05], [x + 0.05, jy + 0.17, w - 0.05], CRANE);
+            for z in [-w, w] {
+                self.strut(c, [x, jy + 0.1, z], [x + 1.25, jy + high + 0.1, 0.0], 0.08, CRANE);
+                self.strut(c, [x + 1.25, jy + high + 0.1, 0.0], [x + 2.5, jy + 0.1, z], 0.08, CRANE);
+            }
+        }
+        // The counter jib with its weights.
+        let back = 10.0;
+        for z in [-w, w] {
+            self.solid(c, [-back, jy, z - 0.1], [0.0, jy + 0.2, z + 0.1], CRANE);
+        }
+        self.solid(c, [-back + 0.2, jy + 0.2, -1.0], [-back + 2.2, jy + 2.6, 1.0], CONCRETE);
+        // Ties from the top of the A frame.
+        self.strut(c, apex, [jib * 0.6, jy + high + 0.1, 0.0], 0.08, STEEL);
+        self.strut(c, apex, [-back + 1.0, jy + 0.1, 0.0], 0.08, STEEL);
+
+        // The trolley, the hook on its cables and a load of beams.
+        let out = self.rng.random_range(10.0..jib - 3.0);
+        let hook = self.rng.random_range(4.0..10.0f32);
+        self.solid(c, [out - 0.6, jy - 0.4, -0.8], [out + 0.6, jy, 0.8], STEEL);
+        for z in [-0.15, 0.15] {
+            self.solid(c, [out - 0.02, hook + 0.8, z - 0.02], [out + 0.02, jy - 0.4, z + 0.02], STEEL);
+        }
+        self.solid(c, [out - 0.25, hook, -0.4], [out + 0.25, hook + 0.8, 0.4], CRANE);
+        self.strut(c, [out, hook + 0.05, 0.0], [out - 1.5, hook - 1.5, 0.0], 0.03, STEEL);
+        self.strut(c, [out, hook + 0.05, 0.0], [out + 1.5, hook - 1.5, 0.0], 0.03, STEEL);
+        self.solid(c, [out - 2.0, hook - 1.9, -0.3], [out + 2.0, hook - 1.5, 0.3], REBAR);
+    }
+
+    /// An old warehouse: a tall hall with big doors at the ends, a row of
+    /// windows along each side, gaps in the roof, racks of pallets and a
+    /// mezzanine inside, and a hollow chimney outside to dive.
+    fn warehouse(&mut self, f: &Frame) {
+        let (hx, hz, wall_h, t) = (18.0, 10.0, 8.0, 0.3);
+        self.pad(f, hx + 1.0, hz + 1.0);
+        let windows: Vec<[f32; 4]> = [-15.0, -9.0, -3.0, 3.0, 9.0, 15.0].iter().map(|&u| [u - 1.5, u + 1.5, 5.0, 6.8]).collect();
+        let mut side = windows.clone();
+        side.push([-6.5, -4.5, 0.0, 2.4]);
+        self.wall(f, true, (hz - t, hz), (-hx, hx), (0.0, wall_h), &side, BRICK);
+        self.wall(f, true, (-hz, -hz + t), (-hx, hx), (0.0, wall_h), &windows, BRICK);
+        let door = [[-3.5, 3.5, 0.0, 5.5]];
+        for x in [-hx, hx - t] {
+            self.wall(f, false, (x, x + t), (-hz + t, hz - t), (0.0, wall_h), &door, BRICK);
+        }
+
+        // Trusses every 6 m, and the roof on them with some panels gone.
+        let (ridge, inner) = (wall_h + 3.0, hz - t);
+        let rafter = 0.3;
+        let truss_x = [-17.4, -12.0, -6.0, 0.0, 6.0, 12.0, 17.4];
+        for &x in &truss_x {
+            self.solid(f, [x - 0.15, wall_h - 0.3, -inner], [x + 0.15, wall_h, inner], STEEL);
+            self.solid(f, [x - 0.1, wall_h, -0.1], [x + 0.1, ridge, 0.1], STEEL);
+            for z in [-hz, hz] {
+                self.plank(f, [x, wall_h + rafter / 2.0, z * 0.985], [x, ridge + rafter / 2.0, 0.0], 0.3, rafter, STEEL);
+            }
+        }
+        let slope = (ridge - wall_h) / hz;
+        let lift = (rafter / 2.0 + 0.05 - 0.004) * (1.0 + slope * slope).sqrt();
+        let mut gaps = 0;
+        for pair in truss_x.windows(2) {
+            let (x0, x1) = (pair[0], pair[1]);
+            for z in [-hz, hz] {
+                let last = x1 == hx - 0.6 && z > 0.0 && gaps == 0;
+                if last || self.rng.random_bool(0.35) {
+                    gaps += 1;
+                    continue;
+                }
+                let xc = (x0 + x1) / 2.0;
+                self.plank(f, [xc, wall_h + rafter / 2.0 + lift, z * 0.985], [xc, ridge + rafter / 2.0 + lift, 0.0], x1 - x0, 0.1, DARK_CONCRETE);
+            }
+        }
+
+        // A mezzanine across one end.
+        let (mx, my) = (10.0, 3.5);
+        for z in [-6.0, 0.0, 6.0] {
+            self.solid(f, [mx - 0.15, 0.0, z - 0.15], [mx + 0.15, my - 0.25, z + 0.15], STEEL);
+        }
+        self.solid(f, [mx - 0.15, my - 0.25, -inner], [hx - t, my, inner], CONCRETE);
+        for z in [-inner + 0.5, 3.0] {
+            self.solid(f, [mx - 0.1, my, z], [mx, my + 1.0, z + 5.5], STEEL);
+        }
+
+        // Two racks of pallets with aisles between, three levels high.
+        for zc in [-4.0, 4.0] {
+            let (x0, x1) = (-12.0, 6.0);
+            let bays = 6;
+            for k in 0..=bays {
+                let x = x0 + (x1 - x0) * k as f32 / bays as f32;
+                for z in [zc - 0.6, zc + 0.6] {
+                    self.solid(f, [x - 0.05, 0.0, z - 0.05], [x + 0.05, 6.1, z + 0.05], CRANE);
+                }
+            }
+            for level in [2.0, 4.0, 6.0] {
+                for z in [zc - 0.6, zc + 0.6] {
+                    // Ending inside the end uprights, not flush with them.
+                    self.solid(f, [x0, level - 0.075, z - 0.04], [x1, level + 0.075, z + 0.04], MAST_RED);
+                }
+                for k in 0..bays {
+                    if level < 6.0 && self.rng.random_bool(0.55) {
+                        let x = x0 + (x1 - x0) * (k as f32 + 0.5) / bays as f32;
+                        let color = CONTAINERS[self.rng.random_range(0..CONTAINERS.len())];
+                        self.solid(f, [x - 0.9, level + 0.075, zc - 0.6], [x + 0.9, level + 1.2, zc + 0.6], color);
+                    }
+                }
+            }
+        }
+
+        // The chimney, its doorway facing the hall.
+        let height = self.rng.random_range(22.0..28.0);
+        self.chimney(f, [hx + 4.5, 0.0], 1.6, 0.3, height, 180.0, 3.0, BRICK);
     }
 
     /// Shipping containers in rows with lanes between them, some stacked two
@@ -1536,10 +1913,10 @@ mod tests {
             };
             (s.meshes.len(), gates, at(0), at(40))
         };
-        assert_eq!(fingerprint(0), (4708, "GAOPFLTFPRGWBBFRBOWAFPT".into(), (1615, -231), (1424, 116)));
-        assert_eq!(fingerprint(1), (3939, "GGPPFBAOLTRWFBBPTFPBGW".into(), (1276, 182), (1352, 572)));
-        assert_eq!(fingerprint(4242), (3139, "GTWGPBABOFPFLROAPRLBFG".into(), (1453, -60), (1495, 338)));
-        assert_eq!(fingerprint(999_999), (3621, "GGLATFBPRWOBPFRFWPOLAPB".into(), (1207, 101), (970, 417)));
+        assert_eq!(fingerprint(0), (5491, "GAOPFLTFPRGWBBFRBOWAFPT".into(), (1615, -231), (1424, 116)));
+        assert_eq!(fingerprint(1), (4839, "GGPPFBAOLTRWFBBPTFPBGW".into(), (1276, 182), (1352, 572)));
+        assert_eq!(fingerprint(4242), (4470, "GTWGPBABOFPFLROAPRLBFG".into(), (1453, -60), (1495, 338)));
+        assert_eq!(fingerprint(999_999), (4359, "GGLATFBPRWOBPFRFWPOLAPB".into(), (1207, 101), (970, 417)));
     }
 
     #[test]
