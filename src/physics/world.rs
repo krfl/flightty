@@ -447,6 +447,131 @@ mod tests {
         }
     }
 
+    /// Stick positions drawn from `rng`, each held for 50 to 300 ms, for
+    /// `seconds` of flight at one millisecond a step.
+    fn random_sticks(rng: &mut crate::world::rng::CourseRng, seconds: f32) -> Vec<StickState> {
+        let steps = (seconds / DT) as usize;
+        let mut out = Vec::with_capacity(steps);
+        while out.len() < steps {
+            let sticks = StickState {
+                throttle: rng.random_range(0.0..1.0),
+                yaw: rng.random_range(-1.0..1.0),
+                pitch: rng.random_range(-1.0..1.0),
+                roll: rng.random_range(-1.0..1.0),
+            };
+            let hold = rng.random_range(50..300);
+            out.extend(std::iter::repeat_n(sticks, hold));
+        }
+        out.truncate(steps);
+        out
+    }
+
+    /// What has to hold after every step, whatever the sticks did. `solids`
+    /// are the obstacles with their bounds, to look for the drone inside one.
+    fn check_step(
+        name: &str,
+        seed: u64,
+        step: usize,
+        state: &DroneState,
+        crashed_at: &mut Option<DroneState>,
+        solids: &[(Point3<f32>, Point3<f32>, SharedShape)],
+    ) {
+        let at = format!("{name}, seed {seed}, step {step}");
+        let finite = state.position.coords.iter().all(|v| v.is_finite())
+            && state.velocity.iter().all(|v| v.is_finite())
+            && state.angular_velocity.iter().all(|v| v.is_finite())
+            && state.orientation.coords.iter().all(|v| v.is_finite());
+        assert!(finite, "{at}: not finite: {state:?}");
+        assert!(state.position.y > -0.01, "{at}: under the ground at {:?}", state.position);
+        // Twice the fastest drone's top speed, and more than any dive.
+        assert!(state.velocity.norm() < 90.0, "{at}: {:.0} m/s", state.velocity.norm());
+        let p = state.position;
+        for (min, max, shape) in solids {
+            if (0..3).all(|i| p[i] > min[i] && p[i] < max[i]) {
+                let inside = shape.contains_point(&Pose::IDENTITY, Vector::new(p.x, p.y, p.z));
+                assert!(!inside, "{at}: inside an obstacle at {p:?}");
+            }
+        }
+        match crashed_at {
+            Some(then) => {
+                assert!(state.crashed, "{at}: came back from a crash");
+                assert_eq!(state.position, then.position, "{at}: moved after crashing");
+            }
+            None if state.crashed => *crashed_at = Some(*state),
+            None => {}
+        }
+    }
+
+    /// Each drone flown on random sticks, over an open field and from the
+    /// start of a few courses, with no sign of the physics going wrong.
+    /// A failure names the seed, which flies the same way again.
+    #[test]
+    fn random_sticks_never_break_the_physics() {
+        for (index, p) in PROFILES.iter().enumerate() {
+            for seed in 0..16u64 {
+                let mut rng = crate::world::rng::CourseRng::new(seed * 31 + index as u64);
+                let sticks = random_sticks(&mut rng, 4.0);
+                let (mut world, solids) = if seed % 2 == 0 {
+                    (world_at(&p.config, 0.1, &[]), Vec::new())
+                } else {
+                    let scene = crate::world::procedural::course(seed as u32);
+                    let solids = scene
+                        .colliders
+                        .iter()
+                        .filter_map(|c| {
+                            let points: Vec<Vector> = c.points.iter().map(|q| Vector::new(q.x, q.y, q.z)).collect();
+                            let shape = SharedShape::convex_hull(&points)?;
+                            let min = c.points.iter().fold(Point3::from([f32::INFINITY; 3]), |m, q| m.inf(q));
+                            let max = c.points.iter().fold(Point3::from([f32::NEG_INFINITY; 3]), |m, q| m.sup(q));
+                            Some((min, max, shape))
+                        })
+                        .collect();
+                    let world =
+                        PhysicsWorld::new(&scene.colliders, scene.spawn_position, scene.spawn_orientation, &p.config);
+                    (world, solids)
+                };
+                let mut crashed_at = None;
+                for (step, s) in sticks.iter().enumerate() {
+                    world.step(&p.config, s, DT);
+                    check_step(p.name, seed, step, &world.state(), &mut crashed_at, &solids);
+                }
+            }
+        }
+    }
+
+    /// Flying the same sticks with roll and yaw turned the other way gives
+    /// the mirror image of the flight. The props are laid out and spun so
+    /// the quad is its own mirror image left to right, so a flight that
+    /// drifts off the mirror has something lopsided in it: a wrong sign in
+    /// the mixer or the rate loop, or props turning the wrong way.
+    #[test]
+    fn mirrored_sticks_fly_a_mirrored_path() {
+        for p in &PROFILES {
+            let mut rng = crate::world::rng::CourseRng::new(7);
+            let sticks = random_sticks(&mut rng, 1.5);
+            let hover = p.config.hover_throttle();
+            let mut plain = airborne(&p.config, hover);
+            let mut mirrored = airborne(&p.config, hover);
+            for s in &sticks {
+                // Keep near a hover so the flight stays short and tame.
+                let s = StickState { throttle: hover + (s.throttle - 0.5) * 0.3, ..*s };
+                plain.step(&p.config, &s, DT);
+                mirrored.step(&p.config, &StickState { roll: -s.roll, yaw: -s.yaw, ..s }, DT);
+            }
+            let (a, b) = (plain.state(), mirrored.state());
+            let flip = Vector3::new(-1.0, 1.0, 1.0);
+            let gap = (a.position.coords.component_mul(&flip) - b.position.coords).norm();
+            let travel = (a.position.coords - Vector3::new(0.0, 500.0, 0.0)).norm();
+            assert!(travel > 1.0, "{} hardly moved", p.name);
+            assert!(gap < 0.01 * travel.max(1.0), "{}: {gap:.3} m off the mirror after {travel:.1} m", p.name);
+            // Angular velocity turns the other way about the axes the mirror
+            // crosses.
+            let spin = Vector3::new(1.0, -1.0, -1.0);
+            let spin_gap = (a.angular_velocity.component_mul(&spin) - b.angular_velocity).norm();
+            assert!(spin_gap < 0.05 * a.angular_velocity.norm().max(1.0), "{}: spin off by {spin_gap:.3}", p.name);
+        }
+    }
+
     /// The drone settles on top of the start pad, not inside it, so the
     /// camera is above the pad and can see it.
     #[test]
