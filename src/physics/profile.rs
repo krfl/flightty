@@ -85,7 +85,7 @@ pub static PROFILES: [DroneProfile; 3] = [
         name: "3 inch",
         label: "3 INCH",
         summary: "S30 PRO  4S  244 G",
-        world_scale: 1.15,
+        world_scale: 1.2,
         config: DroneConfig {
             mass: 0.244,
             inertia: [0.00028, 0.00048, 0.00026],

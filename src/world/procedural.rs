@@ -17,9 +17,9 @@ use crate::world::scene::Scene;
 use crate::world::mesh::Mesh;
 
 /// Freestyle spots stay within this distance of the center on both axes, m.
-const MAP_HALF: f32 = 210.0;
+const MAP_HALF: f32 = 180.0;
 /// Half the width of the grass, m. The ring of trees stands just inside it.
-const GROUND_HALF: f32 = 250.0;
+const GROUND_HALF: f32 = 215.0;
 /// Free space kept on each side of the race line, m.
 const CORRIDOR: f32 = 7.0;
 /// Room left between neighbouring freestyle spots, m.
@@ -28,7 +28,7 @@ const SPOT_GAP: f32 = 3.0;
 /// gate back to the start, m.
 const START_STRAIGHT: f32 = 20.0;
 /// Rough distance along the line between gates, m.
-const GATE_SPACING: f32 = 40.0;
+const GATE_SPACING: f32 = 34.0;
 const GATE_WIDTH: f32 = 3.2;
 const GATE_HEIGHT: f32 = 2.4;
 /// Thickness of gate posts and beams, as `primitives::gate` builds them.
@@ -170,7 +170,7 @@ impl RaceLine {
         let control: Vec<Vector2<f32>> = (0..n)
             .map(|i| {
                 let angle = i as f32 / n as f32 * std::f32::consts::TAU + rng.random_range(-0.15..0.15);
-                let radius = rng.random_range(100.0..165.0);
+                let radius = rng.random_range(85.0..140.0);
                 Vector2::new(angle.cos() * radius, angle.sin() * radius)
             })
             .collect();
@@ -1913,10 +1913,10 @@ mod tests {
             };
             (s.meshes.len(), gates, at(0), at(40))
         };
-        assert_eq!(fingerprint(0), (5491, "GAOPFLTFPRGWBBFRBOWAFPT".into(), (1615, -231), (1424, 116)));
-        assert_eq!(fingerprint(1), (4839, "GGPPFBAOLTRWFBBPTFPBGW".into(), (1276, 182), (1352, 572)));
-        assert_eq!(fingerprint(4242), (4470, "GTWGPBABOFPFLROAPRLBFG".into(), (1453, -60), (1495, 338)));
-        assert_eq!(fingerprint(999_999), (4359, "GGLATFBPRWOBPFRFWPOLAPB".into(), (1207, 101), (970, 417)));
+        assert_eq!(fingerprint(0), (5735, "GAOPFLTFPRGWBBFRBOWAFPT".into(), (1370, -196), (1171, 147)));
+        assert_eq!(fingerprint(1), (4805, "GGPPFBAOLTRWFBBFTFPBG".into(), (1083, 154), (1140, 546)));
+        assert_eq!(fingerprint(4242), (3946, "GTWGPBABOFPFLROAPRLFFG".into(), (1233, -51), (1274, 347)));
+        assert_eq!(fingerprint(999_999), (4075, "GGLATFBPRWOBPFRFWPOLAPF".into(), (1025, 86), (782, 398)));
     }
 
     #[test]
