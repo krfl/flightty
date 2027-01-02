@@ -134,6 +134,12 @@ pub fn course_at(seed: u32, scale: f32) -> Scene {
 
 /// The course for a map number. The same number always gives the same course.
 pub fn course(seed: u32) -> Scene {
+    build(seed).0
+}
+
+/// The course for a map number, with the race line it was laid along, the
+/// freestyle spots that found room and whether the whoop park did.
+fn build(seed: u32) -> (Scene, RaceLine, Vec<Spot>, bool) {
     let mut rng = CourseRng::new(seed as u64);
     let palette = PALETTES[rng.random_range(0..PALETTES.len())];
     let line = RaceLine::new(&mut rng);
@@ -142,8 +148,8 @@ pub fn course(seed: u32) -> Scene {
     b.meshes.extend(primitives::ground_plane(GROUND_HALF * 2.0, 125, 20));
     let (flight_path, gates) = b.track(&line);
     b.landmark(&line);
-    b.whoop_park(&line);
-    b.freestyle_spots(&line);
+    let park = b.whoop_park(&line);
+    let spots = b.freestyle_spots(&line);
     b.tree_line();
 
     // Start on a pad at the beginning of the line, nose along it. The drone
@@ -155,7 +161,7 @@ pub fn course(seed: u32) -> Scene {
     let facing = UnitQuaternion::from_axis_angle(&Vector3::y_axis(), (-dir.x).atan2(-dir.y));
     // Drop the drone onto the pad from just above it.
     let spawn = Point3::new(start.x, PAD_HEIGHT + 0.05, start.y);
-    Scene::finalize(b.meshes, spawn, facing, flight_path, gates, seed)
+    (Scene::finalize(b.meshes, spawn, facing, flight_path, gates, seed), line, spots, park)
 }
 
 /// The race line on the ground: a smooth closed loop, stored as points about
@@ -296,7 +302,7 @@ pub enum Feature {
 }
 
 /// A freestyle spot, built around its own center away from the race line.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Spot {
     Bando,
     Containers,
@@ -787,13 +793,14 @@ impl Builder {
     /// A small course for the tinywhoop near the start: a loop of little
     /// gates round a concrete pad, with crates to weave through, a table to
     /// fly under and flags round the edge.
-    fn whoop_park(&mut self, line: &RaceLine) {
+    /// Returns whether it found room.
+    fn whoop_park(&mut self, line: &RaceLine) -> bool {
         let start = line.at(0.0);
         let Some(p) = self
             .find_ground(line, WHOOP_PARK_RADIUS, start.x, start.y, 60.0)
             .or_else(|| self.find_ground(line, WHOOP_PARK_RADIUS, 0.0, 0.0, MAP_HALF))
         else {
-            return;
+            return false;
         };
         let park = Frame::new(p.x, p.y, self.rng.random_range(0.0..360.0));
         let half = WHOOP_PARK_HALF;
@@ -837,6 +844,7 @@ impl Builder {
             let t = park.point(x * (half + 2.5) + z * 6.0, 0.0, z * (half + 2.5) - x * 6.0);
             self.tree(t.x, t.z);
         }
+        true
     }
 
     /// A fence of posts and two rails round a rectangle of half sizes
@@ -1208,7 +1216,8 @@ impl Builder {
         }
     }
 
-    fn freestyle_spots(&mut self, line: &RaceLine) {
+    /// Returns the ones that found room.
+    fn freestyle_spots(&mut self, line: &RaceLine) -> Vec<Spot> {
         // The big ones first, while there's room for them.
         let mut kinds = vec![Spot::Garage, Spot::Site, Spot::Warehouse];
         self.rng.shuffle(&mut kinds);
@@ -1244,12 +1253,15 @@ impl Builder {
         for _ in 0..30 {
             kinds.push(extra[self.rng.random_range(0..extra.len())]);
         }
+        let mut placed = Vec::new();
         for kind in kinds {
             if let Some(p) = self.find_ground(line, kind.radius(), 0.0, 0.0, MAP_HALF) {
                 let f = Frame::new(p.x, p.y, self.rng.random_range(0.0..360.0));
                 self.spot(&f, kind);
+                placed.push(kind);
             }
         }
+        placed
     }
 
     fn spot(&mut self, f: &Frame, kind: Spot) {
@@ -2054,6 +2066,96 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The tests that go over `TEST_SEEDS` are only as good as the maps in
+    /// it. This checks those maps still include the cases that have caused
+    /// trouble before, so a change that made one rare can't quietly stop
+    /// the other tests from looking at it. When a new kind of trouble turns
+    /// up on a course, add its case here along with the fix.
+    #[test]
+    fn test_maps_include_the_hard_cases() {
+        use std::collections::BTreeMap;
+        let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+        let features = [
+            Feature::Gate,
+            Feature::Raised,
+            Feature::Ladder,
+            Feature::Window,
+            Feature::Arch,
+            Feature::Tunnel,
+            Feature::Pipe,
+            Feature::Building,
+            Feature::Overpass,
+            Feature::Frame,
+        ];
+        let spots = [
+            Spot::Bando,
+            Spot::Containers,
+            Spot::Towers,
+            Spot::Arches,
+            Spot::Poles,
+            Spot::Scaffold,
+            Spot::Table,
+            Spot::Ramps,
+            Spot::Grove,
+            Spot::Office,
+            Spot::Garage,
+            Spot::PipeYard,
+            Spot::Site,
+            Spot::Warehouse,
+        ];
+        let cases = [
+            "tunnel on a bend",
+            "pipe on a bend",
+            "building on a bend",
+            "whoop park",
+            "whoop park far from the start",
+        ];
+        for name in features.iter().map(|f| format!("{f:?}")).chain(spots.iter().map(|s| format!("{s:?} spot"))) {
+            seen.insert(name, 0);
+        }
+        for name in cases {
+            seen.insert(name.to_string(), 0);
+        }
+        let mut mark = |name: String| *seen.get_mut(&name).unwrap() += 1;
+
+        for seed in TEST_SEEDS {
+            let (scene, line, placed, park) = build(seed);
+            for &(s, feature) in &scene.gates {
+                mark(format!("{feature:?}"));
+                // A line straying sideways by more than half what the
+                // feature allows counts as on a bend.
+                let bent = |half: f32, max: f32| line.bend(s, half + 0.5) > max * 0.5;
+                let case = match feature {
+                    Feature::Tunnel if bent(TUNNEL_HALF_LENGTH, TUNNEL_MAX_BEND) => Some("tunnel on a bend"),
+                    Feature::Pipe if bent(PIPE_MAX_LENGTH / 2.0, LONG_FEATURE_MAX_BEND) => Some("pipe on a bend"),
+                    Feature::Building if bent(BUILDING_HALF_Z, LONG_FEATURE_MAX_BEND) => Some("building on a bend"),
+                    _ => None,
+                };
+                if let Some(case) = case {
+                    mark(case.to_string());
+                }
+            }
+            for spot in placed {
+                mark(format!("{spot:?} spot"));
+            }
+            if park {
+                mark("whoop park".to_string());
+            }
+            // The park goes near the start when there's room and anywhere
+            // when there isn't. Both ways should stay tested.
+            let rubber = scene.meshes.iter().find(|m| {
+                let c = m.vertices[0].color;
+                (c.r, c.g, c.b) == (RUBBER.r, RUBBER.g, RUBBER.b)
+            });
+            if rubber.is_some_and(|m| (m.world_bounds_center() - scene.spawn_position).xz().norm() > 70.0) {
+                mark("whoop park far from the start".to_string());
+            }
+        }
+
+        let missing: Vec<_> = seen.iter().filter(|&(_, &n)| n == 0).map(|(name, _)| name.as_str()).collect();
+        assert!(missing.is_empty(), "no test map has: {}", missing.join(", "));
     }
 
     #[test]
