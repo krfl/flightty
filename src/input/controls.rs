@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Smoothed analog stick state derived from binary keyboard input.
+#[derive(Clone, Copy)]
 pub struct StickState {
     pub throttle: f32,
     pub yaw: f32,
@@ -31,38 +32,51 @@ pub struct SharedInput {
     pub has_release_support: bool,
     /// One-shot key presses consumed by the game loop each frame.
     pub pressed_keys: Vec<KeyCode>,
+    /// How long a key counts as held without release events.
+    hold: HoldTimes,
 }
 
 impl SharedInput {
     fn new() -> Self {
+        Self::with_hold_times(system_hold_times())
+    }
+
+    fn with_hold_times(hold: HoldTimes) -> Self {
         Self {
             keys_last_press: HashMap::new(),
             has_release_support: false,
             pressed_keys: Vec::new(),
+            hold,
         }
     }
 
-    pub fn handle_key_event(&mut self, event: KeyEvent) {
+    /// Take in a key event that arrived at `now`.
+    pub fn handle_key_event(&mut self, event: KeyEvent, now: Instant) {
         match event.kind {
             KeyEventKind::Press => {
                 // Without release events a repeat looks like another press.
                 // A press that comes while the key still counts as held is
                 // taken as a repeat.
-                let repeating = self
-                    .keys_last_press
-                    .get(&event.code)
-                    .is_some_and(|&(at, repeating)| at.elapsed() < hold_time(repeating));
-                self.keys_last_press.insert(event.code, (Instant::now(), repeating));
+                let repeating = self.keys_last_press.get(&event.code).is_some_and(|&(at, repeating)| {
+                    now.saturating_duration_since(at) < self.hold.time(repeating)
+                });
+                self.keys_last_press.insert(event.code, (now, repeating));
                 self.pressed_keys.push(event.code);
             }
             KeyEventKind::Repeat => {
-                self.keys_last_press.insert(event.code, (Instant::now(), true));
+                self.keys_last_press.insert(event.code, (now, true));
             }
             KeyEventKind::Release => {
                 self.has_release_support = true;
                 self.keys_last_press.remove(&event.code);
             }
         }
+    }
+
+    /// Keys let go while the window is in the background never send their
+    /// release, so count them all as let go.
+    pub fn focus_lost(&mut self) {
+        self.keys_last_press.clear();
     }
 }
 
@@ -122,12 +136,16 @@ impl KeyFrame {
     }
 }
 
-fn hold_time(repeating: bool) -> Duration {
+impl HoldTimes {
+    fn time(&self, repeating: bool) -> Duration {
+        if repeating { self.repeat } else { self.first }
+    }
+}
+
+/// Hold times from this machine's key repeat settings, read once.
+fn system_hold_times() -> HoldTimes {
     static HOLD: std::sync::OnceLock<HoldTimes> = std::sync::OnceLock::new();
-    let hold = HOLD.get_or_init(|| {
-        hold_times_from(read_key_repeat("InitialKeyRepeat"), read_key_repeat("KeyRepeat"))
-    });
-    if repeating { hold.repeat } else { hold.first }
+    *HOLD.get_or_init(|| hold_times_from(read_key_repeat("InitialKeyRepeat"), read_key_repeat("KeyRepeat")))
 }
 
 /// Hold times from the macOS key repeat settings, the delay before repeating
@@ -174,11 +192,11 @@ pub struct InputState {
 
 impl InputState {
     pub fn new() -> Self {
-        Self {
-            shared: Arc::new(Mutex::new(SharedInput::new())),
-            sticks: StickState::default(),
-            pressed: Vec::new(),
-        }
+        Self::with_shared(SharedInput::new())
+    }
+
+    fn with_shared(shared: SharedInput) -> Self {
+        Self { shared: Arc::new(Mutex::new(shared)), sticks: StickState::default(), pressed: Vec::new() }
     }
 
     /// Drain one-shot key presses from the input thread.
@@ -212,14 +230,14 @@ impl InputState {
             return KeyFrame { state: Key::Held, held: frame };
         }
         let elapsed = now.saturating_duration_since(last_press).as_secs_f32();
-        let hold = if repeating { hold_time(true) } else { TAP }.as_secs_f32();
+        let hold = if repeating { shared.hold.repeat } else { TAP }.as_secs_f32();
         // Seconds before now that the hold started and ended. A repeating
         // key has been held since before this frame.
         let started = if repeating { frame } else { elapsed.min(frame) };
         let ended = (elapsed - hold).max(0.0);
         let state = if elapsed < hold {
             Key::Held
-        } else if !repeating && elapsed < hold_time(false).as_secs_f32() {
+        } else if !repeating && elapsed < shared.hold.first.as_secs_f32() {
             Key::Waiting
         } else {
             Key::Up
@@ -354,10 +372,8 @@ pub fn spawn_input_thread(shared: Arc<Mutex<SharedInput>>) -> std::thread::JoinH
                     {
                         QUIT.store(true, Ordering::Relaxed);
                     }
-                    Ok(Event::Key(key)) => shared.lock().unwrap().handle_key_event(key),
-                    // Keys let go while the window is in the background never
-                    // send their release, so count them all as let go.
-                    Ok(Event::FocusLost) => shared.lock().unwrap().keys_last_press.clear(),
+                    Ok(Event::Key(key)) => shared.lock().unwrap().handle_key_event(key, Instant::now()),
+                    Ok(Event::FocusLost) => shared.lock().unwrap().focus_lost(),
                     _ => {}
                 }
             }
@@ -371,18 +387,18 @@ mod tests {
 
     #[test]
     fn a_tap_nudges_the_stick_the_same_at_any_frame_rate() {
-        use super::{SharedInput, TAP, hold_time};
+        use super::{DEFAULT_HOLD, SharedInput, TAP};
         use crossterm::event::KeyCode;
         use std::time::{Duration, Instant};
         // Pitch moves 6 per second, so a tap nudges it this far.
         let nudge = 6.0 * TAP.as_secs_f32();
         for dt in [1.0 / 60.0, 0.025, 0.04, 0.07] {
             for phase in [0.0, 0.3, 0.7] {
-                let mut input = InputState::new();
-                let mut shared = SharedInput::new();
+                let mut input = InputState::with_shared(SharedInput::with_hold_times(DEFAULT_HOLD));
+                let mut shared = SharedInput::with_hold_times(DEFAULT_HOLD);
                 let start = Instant::now();
                 let press = start + Duration::from_secs_f32(dt * phase);
-                let waited = start + hold_time(false) - Duration::from_millis(10);
+                let waited = start + DEFAULT_HOLD.first - Duration::from_millis(10);
                 let mut n = 1;
                 loop {
                     let now = start + Duration::from_secs_f32(dt * n as f32);
@@ -424,6 +440,228 @@ mod tests {
         // Key repeat turned off.
         assert_eq!(hold_times_from(Some(300000.0), None).first, ms(2000));
         assert_eq!(hold_times_from(None, None), DEFAULT_HOLD);
+    }
+
+    use super::{DEFAULT_HOLD, HoldTimes, Key, SharedInput};
+    use crate::world::rng::CourseRng;
+    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+    use std::time::{Duration, Instant};
+
+    const L: KeyCode = KeyCode::Char('l');
+    const J: KeyCode = KeyCode::Char('j');
+
+    fn event(code: KeyCode, kind: KeyEventKind) -> KeyEvent {
+        KeyEvent::new_with_kind(code, KeyModifiers::NONE, kind)
+    }
+
+    /// What happens at a moment in a timeline test.
+    #[derive(Clone, Copy, Debug)]
+    enum Do {
+        Press,
+        Repeat,
+        Release,
+        FocusLost,
+        Nothing,
+    }
+
+    /// Plays `steps` of (milliseconds, what happens to L, how L should read
+    /// after it) and checks each reading.
+    fn play(hold: HoldTimes, steps: &[(u64, Do, Key)]) {
+        let mut shared = SharedInput::with_hold_times(hold);
+        let start = Instant::now();
+        for &(ms, what, want) in steps {
+            let now = start + Duration::from_millis(ms);
+            match what {
+                Do::Press => shared.handle_key_event(event(L, KeyEventKind::Press), now),
+                Do::Repeat => shared.handle_key_event(event(L, KeyEventKind::Repeat), now),
+                Do::Release => shared.handle_key_event(event(L, KeyEventKind::Release), now),
+                Do::FocusLost => shared.focus_lost(),
+                Do::Nothing => {}
+            }
+            let got = InputState::key(L, &shared, now, 0.016).state;
+            assert_eq!(got, want, "{hold:?}, {ms} ms after {what:?}");
+        }
+    }
+
+    /// The fastest key repeat in System Settings, the default and the
+    /// slowest.
+    const FAST: HoldTimes = HoldTimes { first: Duration::from_millis(285), repeat: Duration::from_millis(90) };
+    const SLOW: HoldTimes = HoldTimes { first: Duration::from_millis(2000), repeat: Duration::from_millis(360) };
+
+    #[test]
+    fn a_tap_reads_held_then_waiting_then_up() {
+        for hold in [FAST, DEFAULT_HOLD, SLOW] {
+            let first = hold.first.as_millis() as u64;
+            play(
+                hold,
+                &[
+                    (0, Do::Press, Key::Held),
+                    (50, Do::Nothing, Key::Held),
+                    (70, Do::Nothing, Key::Waiting),
+                    (first - 10, Do::Nothing, Key::Waiting),
+                    (first + 10, Do::Nothing, Key::Up),
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn a_held_key_reads_held_through_its_repeats() {
+        for hold in [FAST, DEFAULT_HOLD, SLOW] {
+            let first = hold.first.as_millis() as u64 - 60;
+            let gap = hold.repeat.as_millis() as u64 / 3;
+            play(
+                hold,
+                &[
+                    (0, Do::Press, Key::Held),
+                    (70, Do::Nothing, Key::Waiting),
+                    (first, Do::Repeat, Key::Held),
+                    (first + gap, Do::Repeat, Key::Held),
+                    (first + 2 * gap, Do::Repeat, Key::Held),
+                    (first + 2 * gap + hold.repeat.as_millis() as u64 - 5, Do::Nothing, Key::Held),
+                    (first + 2 * gap + hold.repeat.as_millis() as u64 + 5, Do::Nothing, Key::Up),
+                ],
+            );
+        }
+    }
+
+    /// Terminals without release events send repeats as more presses. One
+    /// that comes while the key still counts as held is a repeat.
+    #[test]
+    fn presses_close_together_count_as_repeats() {
+        let first = DEFAULT_HOLD.first.as_millis() as u64 - 60;
+        play(
+            DEFAULT_HOLD,
+            &[
+                (0, Do::Press, Key::Held),
+                (first, Do::Press, Key::Held),
+                (first + 40, Do::Press, Key::Held),
+                // A lone press would have let go after a tap by now.
+                (first + 140, Do::Nothing, Key::Held),
+            ],
+        );
+    }
+
+    #[test]
+    fn with_release_events_a_key_is_held_until_let_go() {
+        play(
+            FAST,
+            &[
+                (0, Do::Release, Key::Up),
+                (10, Do::Press, Key::Held),
+                (5000, Do::Nothing, Key::Held),
+                (5010, Do::Release, Key::Up),
+                (5020, Do::Press, Key::Held),
+                (5030, Do::FocusLost, Key::Up),
+            ],
+        );
+    }
+
+    /// A key pressed in the menu doesn't carry over into the flight.
+    #[test]
+    fn nothing_is_held_when_a_flight_starts() {
+        let mut input = InputState::with_shared(SharedInput::with_hold_times(SLOW));
+        let now = Instant::now();
+        input.shared.lock().unwrap().handle_key_event(event(KeyCode::Char('w'), KeyEventKind::Press), now);
+        input.release_keys();
+        let shared = std::sync::Arc::clone(&input.shared);
+        for n in 1..=60 {
+            input.step_sticks(&shared.lock().unwrap(), now + Duration::from_millis(16 * n), 0.016);
+        }
+        assert_eq!(input.sticks.throttle, 0.0);
+    }
+
+    /// A few hundred random key events, with rules that hold whatever order
+    /// they came in. A failure names the seed, which plays the same again.
+    #[test]
+    fn random_key_sequences_follow_the_rules() {
+        let codes = [L, J, KeyCode::Char('w'), KeyCode::Char('s'), KeyCode::Char('i'), KeyCode::Char('a')];
+        for seed in 0..200u64 {
+            let mut rng = CourseRng::new(seed);
+            let hold = [FAST, DEFAULT_HOLD, SLOW][seed as usize % 3];
+            let releases = seed % 4 == 0;
+            let mut input = InputState::with_shared(SharedInput::with_hold_times(hold));
+            let shared = std::sync::Arc::clone(&input.shared);
+            let start = Instant::now();
+            let mut now = start;
+            // When each key last had an event, and whether it's down as far
+            // as release events go.
+            let mut last: std::collections::HashMap<KeyCode, Instant> = Default::default();
+            let mut down: std::collections::HashSet<KeyCode> = Default::default();
+            let mut focus_lost = false;
+
+            for step in 0..400 {
+                let at = format!("seed {seed}, step {step}");
+                let frame = [0.008, 0.016, 0.033, 0.05][rng.random_range(0..4)];
+                now += Duration::from_secs_f32(frame);
+                let code = codes[rng.random_range(0..codes.len())];
+                let roll = rng.random_range(0..100);
+                {
+                    let mut sh = shared.lock().unwrap();
+                    if roll < 15 {
+                        sh.handle_key_event(event(code, KeyEventKind::Press), now);
+                        last.insert(code, now);
+                        down.insert(code);
+                    } else if roll < 25 && (!releases || down.contains(&code)) {
+                        sh.handle_key_event(event(code, KeyEventKind::Repeat), now);
+                        last.insert(code, now);
+                    } else if roll < 35 && releases {
+                        sh.handle_key_event(event(code, KeyEventKind::Release), now);
+                        down.remove(&code);
+                    } else if roll < 37 {
+                        sh.focus_lost();
+                        down.clear();
+                        focus_lost = true;
+                    } else if roll < 40 {
+                        // A quiet stretch.
+                        now += Duration::from_millis(rng.random_range(100..2500usize) as u64);
+                    }
+                }
+
+                let before = input.sticks;
+                let sh = shared.lock().unwrap();
+                input.step_sticks(&sh, now, frame);
+                let after = input.sticks;
+                for v in [after.throttle, after.yaw, after.pitch, after.roll] {
+                    assert!(v.is_finite() && (-1.0..=1.0).contains(&v), "{at}: stick at {v}");
+                }
+                assert!((0.0..=1.0).contains(&after.throttle), "{at}: throttle at {}", after.throttle);
+
+                for &c in &codes {
+                    let state = InputState::key(c, &sh, now, frame).state;
+                    let quiet = last.get(&c).is_none_or(|&t| now.duration_since(t) > hold.first);
+                    if focus_lost && !sh.keys_last_press.contains_key(&c) {
+                        assert_eq!(state, Key::Up, "{at}: {c:?} held after focus was lost");
+                    }
+                    if sh.has_release_support {
+                        let want = if down.contains(&c) { Key::Held } else { Key::Up };
+                        assert_eq!(state, want, "{at}: {c:?} with release events");
+                    } else if quiet {
+                        assert_eq!(state, Key::Up, "{at}: {c:?} held with no event for a while");
+                    }
+                }
+                focus_lost = false;
+
+                // A stick moves out only while a key on its axis is held, and
+                // otherwise heads back to the middle or stays put.
+                let held = |c| InputState::key(c, &sh, now, frame).held > 0.0;
+                let axes = [
+                    (before.roll, after.roll, held(J) || held(L)),
+                    (before.pitch, after.pitch, held(KeyCode::Char('i'))),
+                    (before.yaw, after.yaw, held(KeyCode::Char('a'))),
+                ];
+                for (i, (b, a, held)) in axes.into_iter().enumerate() {
+                    if !held {
+                        assert!(a.abs() <= b.abs() + 1e-6, "{at}: axis {i} went out from {b} to {a}");
+                        assert!(a == 0.0 || a.signum() == b.signum(), "{at}: axis {i} crossed the middle");
+                    }
+                }
+                let throttle_held = held(KeyCode::Char('w')) || held(KeyCode::Char('s'));
+                if !throttle_held {
+                    assert_eq!(after.throttle, before.throttle, "{at}: throttle moved on its own");
+                }
+            }
+        }
     }
 
     /// Seconds a stick takes to come back to the middle from `start`.
