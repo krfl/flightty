@@ -5,7 +5,12 @@ use crate::world::mesh::{Mesh, TriRender};
 
 /// Sun direction for flat shading (normalized, pointing toward light).
 const SUN_DIR: Vector3<f32> = Vector3::new(0.3, 0.8, 0.5);
-const NEAR_W: f32 = 0.01;
+/// Distance triangles are cut at in front of the camera, m. The same as the
+/// projection's near plane in `camera::projection_matrix`. Cutting any closer
+/// leaves corners whose depth and screen position are so far out of range
+/// that rounding swamps them, and a big triangle like a concrete pad flickers
+/// behind the grass.
+const NEAR_W: f32 = 0.05;
 
 /// Fog parameters. Blends to horizon color based on linear eye-space distance.
 pub const FOG_COLOR: Color = Color::new(80, 100, 140);
@@ -151,10 +156,13 @@ fn clip_near_plane(
                     n += 1;
                 }
 
-                // Edge crosses near plane?
+                // Edge crosses near plane? Always work out the crossing from
+                // the inside end, so a triangle sharing this edge lands on
+                // exactly the same point and no crack opens between them.
                 if inside[i] != inside[j] {
-                    let t = (NEAR_W - vi.clip.w) / (vj.clip.w - vi.clip.w);
-                    out[n] = ClipVertex::lerp(vi, vj, t);
+                    let (a, b) = if inside[i] { (vi, vj) } else { (vj, vi) };
+                    let t = (NEAR_W - a.clip.w) / (b.clip.w - a.clip.w);
+                    out[n] = ClipVertex::lerp(a, b, t);
                     n += 1;
                 }
             }
@@ -304,22 +312,28 @@ fn rasterize_triangle(
         return;
     }
 
-    let denom = (v1.1 - v2.1) * (v0.0 - v2.0) + (v2.0 - v1.0) * (v0.1 - v2.1);
+    // The weights are stepped from pixel to pixel in f64. In f32 the steps
+    // drift over a large triangle, and two triangles sharing an edge can
+    // both leave out the pixels along it.
+    let (x0, y0, z0) = (v0.0 as f64, v0.1 as f64, v0.2 as f64);
+    let (x1, y1, z1) = (v1.0 as f64, v1.1 as f64, v1.2 as f64);
+    let (x2, y2, z2) = (v2.0 as f64, v2.1 as f64, v2.2 as f64);
+    let denom = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2);
     if denom.abs() < 1e-8 {
         return;
     }
     let inv_denom = 1.0 / denom;
 
-    let a01 = v1.1 - v2.1;
-    let b01 = v2.0 - v1.0;
-    let a12 = v2.1 - v0.1;
-    let b12 = v0.0 - v2.0;
+    let a01 = y1 - y2;
+    let b01 = x2 - x1;
+    let a12 = y2 - y0;
+    let b12 = x0 - x2;
 
-    let start_px = min_x as f32 + 0.5;
-    let start_py = min_y as f32 + 0.5;
+    let start_px = min_x as f64 + 0.5;
+    let start_py = min_y as f64 + 0.5;
 
-    let mut w0_row = (a01 * (start_px - v2.0) + b01 * (start_py - v2.1)) * inv_denom;
-    let mut w1_row = (a12 * (start_px - v2.0) + b12 * (start_py - v2.1)) * inv_denom;
+    let mut w0_row = (a01 * (start_px - x2) + b01 * (start_py - y2)) * inv_denom;
+    let mut w1_row = (a12 * (start_px - x2) + b12 * (start_py - y2)) * inv_denom;
 
     let w0_dx = a01 * inv_denom;
     let w1_dx = a12 * inv_denom;
@@ -342,11 +356,11 @@ fn rasterize_triangle(
 
             if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
                 was_inside = true;
-                let z = w0 * v0.2 + w1 * v1.2 + w2 * v2.2;
+                let z = (w0 * z0 + w1 * z1 + w2 * z2) as f32;
                 let idx = (row_offset + x) as usize;
                 if z < fb.depth[idx] {
                     fb.depth[idx] = z;
-                    let t = w0 * fog[0] + w1 * fog[1] + w2 * fog[2];
+                    let t = (w0 * fog[0] as f64 + w1 * fog[1] as f64 + w2 * fog[2] as f64) as f32;
                     fb.color[idx] = color.lerp(FOG_COLOR, t);
                 }
             } else if was_inside {
@@ -368,6 +382,63 @@ mod tests {
     use crate::render::camera;
     use crate::world::primitives;
     use nalgebra::Point3;
+
+    /// A concrete pad flown over low and banked, the way a whoop circles it,
+    /// is drawn whole: no part of it lost behind the grass and no crack
+    /// along the diagonal between its two triangles.
+    #[test]
+    fn a_big_pad_seen_from_just_above_is_drawn_whole() {
+        use nalgebra::{Isometry3, Translation3, UnitQuaternion};
+        let grey = Color::new(105, 105, 100);
+        let (half, top, yaw) = (9.0f32, 0.05f32, 23.0f32);
+        let mut scene = primitives::ground_plane(500.0, 125, 20);
+        scene.push(primitives::block(Point3::new(0.0, top / 2.0, 0.0), Vector3::new(2.0 * half, top, 2.0 * half), yaw, grey));
+        for m in scene.iter_mut() {
+            bake_mesh(m);
+        }
+        let pad_turn = UnitQuaternion::from_axis_angle(&Vector3::y_axis(), yaw.to_radians());
+        let (w, h) = (400u32, 220u32);
+        let proj = camera::projection_matrix(115.0, w as f32 / h as f32);
+        let (mut scratch, mut order) = (Vec::new(), Vec::new());
+        let mut fb = Framebuffer::new(w, h);
+        for (r, height) in [(0.0f32, 3.0f32), (3.0, 1.5), (6.0, 0.3)] {
+            for step in 0..12 {
+                let a = step as f32 / 12.0 * std::f32::consts::TAU;
+                for (pitch, roll) in [(10.0f32, 50.0f32), (50.0, 25.0), (50.0, 50.0)] {
+                    let pos = Point3::new(r * a.cos(), height, r * a.sin());
+                    let turn = UnitQuaternion::from_axis_angle(&Vector3::y_axis(), -a - std::f32::consts::FRAC_PI_2)
+                        * UnitQuaternion::from_axis_angle(&Vector3::x_axis(), -pitch.to_radians())
+                        * UnitQuaternion::from_axis_angle(&Vector3::z_axis(), roll.to_radians());
+                    let view = Isometry3::from_parts(Translation3::from(pos.coords), turn).inverse().to_homogeneous();
+                    let view_proj = proj * view;
+                    render_scene(&mut fb, &scene, &view_proj, &pos, &mut scratch, &mut order);
+                    // Where a ray through each pixel meets the top of the pad.
+                    let inverse = view_proj.try_inverse().unwrap();
+                    for y in 0..h {
+                        for x in 0..w {
+                            let nx = (x as f32 + 0.5) / w as f32 * 2.0 - 1.0;
+                            let ny = 1.0 - (y as f32 + 0.5) / h as f32 * 2.0;
+                            let far = inverse * Vector4::new(nx, ny, 1.0, 1.0);
+                            let dir = Point3::from(far.xyz() / far.w) - pos;
+                            if dir.y >= 0.0 {
+                                continue;
+                            }
+                            let hit = pos + dir * ((top - pos.y) / dir.y);
+                            let local = pad_turn.inverse() * Vector3::new(hit.x, 0.0, hit.z);
+                            if local.x.abs() < half - 0.3 && local.z.abs() < half - 0.3 && (hit - pos).norm() < 100.0 {
+                                // Grass is much greener than it is red, the pad isn't.
+                                let c = fb.color[(y * w + x) as usize];
+                                assert!(
+                                    c.g as i32 <= c.r as i32 + 15,
+                                    "grass through the pad at ({x}, {y}) from {pos:?}, pitch {pitch}, roll {roll}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     fn nonblack(fb: &Framebuffer) -> usize {
         fb.color

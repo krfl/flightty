@@ -673,8 +673,9 @@ impl Builder {
             for x in [-hx, hx - t] {
                 self.wall(f, false, (x, x + t), (-hz + t, hz - t), (y0, y1), &[window(-2.5), window(2.5)], CONCRETE);
             }
-            // Floors reach halfway into the walls so they sit on them.
-            let (sx, sz) = (hx - t / 2.0, hz - t / 2.0);
+            // Floors fill the inside of the walls. Reaching into them would
+            // put the roof's top in the same plane as the tops of the walls.
+            let (sx, sz) = (hx - t, hz - t);
             let slab = if k + 1 == storeys { DARK_CONCRETE } else { CONCRETE };
             self.solid(f, [-sx, y1 - 0.25, -sz], [sx, y1, sz], slab);
         }
@@ -1114,7 +1115,8 @@ impl Builder {
                 let color = if k % 2 == 0 { MAST_RED } else { MAST_WHITE };
                 self.post(&f, [0.0, 1.0 + k as f32 * 5.0, 0.0], 0.35, 5.0, color);
             }
-            for y in [11.0, 21.0] {
+            // Halfway up a band, clear of where two bands meet.
+            for y in [8.5, 18.5] {
                 self.solid(&f, [-1.2, y, -1.2], [1.2, y + 0.25, 1.2], STEEL);
             }
         } else {
@@ -1313,8 +1315,8 @@ impl Builder {
             for x in [-hx, hx - t] {
                 self.wall(f, false, (x, x + t), (-hz + t, hz - t), (y0, y1), &[window(0.0, 1.2)], CONCRETE);
             }
-            // Slabs reach halfway into the walls so they sit on them.
-            let (sx, sz) = (hx - t / 2.0, hz - t / 2.0);
+            // Slabs fill the inside of the walls, see `building`.
+            let (sx, sz) = (hx - t, hz - t);
             if floor + 1 < floors {
                 let (y, hole) = (y1, self.rng.random_range(-3.5..1.0));
                 let (h0, h1) = (hole, hole + 2.4);
@@ -1324,7 +1326,7 @@ impl Builder {
                 self.solid(f, [h0, y - 0.25, 1.2], [h1, y, sz], DARK_CONCRETE);
             }
         }
-        self.solid(f, [-hx + t / 2.0, top - 0.25, -hz + t / 2.0], [0.0, top, hz - t / 2.0], DARK_CONCRETE);
+        self.solid(f, [-hx + t, top - 0.25, -hz + t], [0.0, top, hz - t], DARK_CONCRETE);
     }
 
     /// An office block with windows all round on every floor, a hole in each
@@ -1356,7 +1358,7 @@ impl Builder {
             for x in [-hx, hx - t] {
                 self.wall(f, false, (x, x + t), (-hz + t, hz - t), (y0, y1), &[window(-2.2), window(2.2)], CONCRETE);
             }
-            let (sx, sz) = (hx - t / 2.0, hz - t / 2.0);
+            let (sx, sz) = (hx - t, hz - t);
             if floor + 1 < floors {
                 let (y, hole) = (y1, self.rng.random_range(-5.0..2.5));
                 let (h0, h1) = (hole, hole + 2.5);
@@ -1522,6 +1524,97 @@ mod tests {
         assert_eq!(fingerprint(1), (3939, "GGPPFBAOLTRWFBBPTFPBGW".into(), (1276, 182), (1352, 572)));
         assert_eq!(fingerprint(4242), (3139, "GTWGPBABOFPFLROAPRLBFG".into(), (1453, -60), (1495, 338)));
         assert_eq!(fingerprint(999_999), (3621, "GGLATFBPRWOBPFRFWPOLAPB".into(), (1207, 101), (970, 417)));
+    }
+
+    /// Pairs of triangles from different meshes that lie in the same plane,
+    /// face the same way and overlap. The renderer can't tell which of two
+    /// such surfaces is in front, so they flicker.
+    fn overlapping_surfaces(scene: &Scene) -> Vec<(Point3<f32>, Vector3<f32>)> {
+        use std::collections::HashMap;
+        struct Tri {
+            mesh: usize,
+            p: [Point3<f32>; 3],
+            color: Color,
+            n: Vector3<f32>,
+            min: Point3<f32>,
+            max: Point3<f32>,
+        }
+        let mut planes: HashMap<(i32, i32, i32, i32), Vec<Tri>> = HashMap::new();
+        for (mi, m) in scene.meshes.iter().enumerate() {
+            for idx in &m.indices {
+                let p = idx.map(|i| m.transform * m.vertices[i as usize].position);
+                let n = (p[1] - p[0]).cross(&(p[2] - p[0]));
+                if n.norm() < 1e-6 {
+                    continue;
+                }
+                let n = n.normalize();
+                // Flat on the ground: the undersides of things standing on
+                // it, which nobody sees. And the flat ends of posts and
+                // cones, which sit inside what they hold up or stand on.
+                let flat = n.y.abs() > 0.99;
+                if flat && (!m.cull_backfaces || p.iter().all(|q| q.y.abs() < 1e-3)) {
+                    continue;
+                }
+                // Grouped by plane, roughly: far from the middle of the map
+                // the distance is only good to a centimetre or so. Whether
+                // two really share a plane is checked below.
+                let d = n.dot(&p[0].coords);
+                let key = ((n.x * 200.0).round() as i32, (n.y * 200.0).round() as i32, (n.z * 200.0).round() as i32, (d * 20.0).floor() as i32);
+                let min = p[0].inf(&p[1]).inf(&p[2]);
+                let max = p[0].sup(&p[1]).sup(&p[2]);
+                let color = m.vertices[idx[0] as usize].color;
+                planes.entry(key).or_default().push(Tri { mesh: mi, p, color, n, min, max });
+            }
+        }
+        // Whether `q` is in the plane of triangle `t` and inside it by more
+        // than a whisker.
+        let inside = |t: &Tri, q: &Point3<f32>| {
+            (q - t.p[0]).dot(&t.n).abs() < 1e-3
+                && (0..3).all(|i| {
+                let (a, b) = (t.p[i], t.p[(i + 1) % 3]);
+                let edge = b - a;
+                let out = edge.cross(&t.n).normalize();
+                (q - a).dot(&out) < -2e-3
+            })
+        };
+        let mut found = Vec::new();
+        let none = Vec::new();
+        for (&(nx, ny, nz, d), tris) in &planes {
+            // This bin against itself, then against the next one out, for
+            // planes that fell either side of a bin edge.
+            let next = planes.get(&(nx, ny, nz, d + 1)).unwrap_or(&none);
+            let pairs = tris
+                .iter()
+                .enumerate()
+                .flat_map(|(i, a)| tris[i + 1..].iter().chain(next.iter()).map(move |b| (a, b)));
+            for (a, b) in pairs {
+                {
+                    // Two surfaces of one colour look the same whichever wins.
+                    let same = (a.color.r, a.color.g, a.color.b) == (b.color.r, b.color.g, b.color.b);
+                    if a.mesh == b.mesh || same || (0..3).any(|k| a.max[k] < b.min[k] - 1e-3 || b.max[k] < a.min[k] - 1e-3) {
+                        continue;
+                    }
+                    let c = Point3::from((a.p[0].coords + a.p[1].coords + a.p[2].coords) / 3.0);
+                    let samples = [c, a.p[0] + (c - a.p[0]) * 0.8, a.p[1] + (c - a.p[1]) * 0.8, a.p[2] + (c - a.p[2]) * 0.8];
+                    let cb = Point3::from((b.p[0].coords + b.p[1].coords + b.p[2].coords) / 3.0);
+                    let samples_b = [cb, b.p[0] + (cb - b.p[0]) * 0.8, b.p[1] + (cb - b.p[1]) * 0.8, b.p[2] + (cb - b.p[2]) * 0.8];
+                    if samples.iter().any(|q| inside(b, q)) || samples_b.iter().any(|q| inside(a, q)) {
+                        found.push((c, a.n));
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn no_two_surfaces_in_the_same_place() {
+        for seed in 0..30 {
+            let found = overlapping_surfaces(&course(seed));
+            if let Some((at, facing)) = found.first() {
+                panic!("map {seed}: {} overlapping surfaces, one at {at:?} facing {facing:?}", found.len());
+            }
+        }
     }
 
     #[test]
